@@ -256,6 +256,203 @@ def tool_history(tmp_path, malformed=None):
     return history
 
 
+def recovery_omission_history(tmp_path, call_ids=("call-1",), stop_reason="length"):
+    history = PiHistory(str(uuid4()), str(tmp_path), "Recovery omission")
+    history.user("old request " + "x" * 7000)
+    add_message(
+        history,
+        "assistant",
+        [
+            {"type": "toolCall", "id": call_id, "name": "read", "arguments": {"path": call_id}}
+            for call_id in call_ids
+        ],
+        provider="p",
+        model="m",
+        api="a",
+        stopReason=stop_reason,
+        usage={},
+    )
+    assistant_id = history.parent
+    result_ids = []
+    for call_id in call_ids:
+        add_message(
+            history,
+            "toolResult",
+            [{"type": "text", "text": f"PRIVATE {call_id} " + "o" * 1500}],
+            toolCallId=call_id,
+            toolName="read",
+            isError=False,
+        )
+        result_ids.append(history.parent)
+    history.add("context_edit", targetId=assistant_id, replacement=None)
+    history.user("new request " + "n" * 7000)
+    add_message(
+        history,
+        "assistant",
+        [{"type": "text", "text": "done"}],
+        provider="p",
+        model="m",
+        api="a",
+        stopReason="stop",
+        usage={},
+    )
+    return history, assistant_id, result_ids
+
+
+@pytest.mark.parametrize("stop_reason", ["length", "error", "aborted"])
+def test_recovers_pi_failed_assistant_omission_without_restoring_attempt(tmp_path, stop_reason):
+    history, assistant_id, [result_id] = recovery_omission_history(
+        tmp_path, stop_reason=stop_reason
+    )
+    original = history.encode().encode()
+
+    replacement, payloads, stats = prepare(original, tmp_path / uuid4().hex, 50)
+
+    assert replacement.startswith(original)
+    assert payloads["original.jsonl"] == original
+    appended = decoded_lines(replacement[len(original) :])
+    repair, compact = appended[:2]
+    assert repair["type"] == "context_edit"
+    assert repair["targetId"] == result_id and repair["replacement"] is None
+    assert repair["parentId"] == history.entries[-1]["id"]
+    assert compact["type"] == "compaction" and compact["parentId"] == repair["id"]
+    assert compact["details"]["recoveryOmissionCount"] == 1
+    assert not any(entry.get("targetId") == assistant_id for entry in appended)
+    assert stats["recovery_omissions"] == [
+        {"assistant_entry_id": assistant_id, "result_entry_id": result_id}
+    ]
+    assert stats["recovery_omission_count"] == 1
+    assert "PRIVATE call-1" not in payloads["history.txt"].decode()
+    assert any(
+        entry.get("id") == assistant_id for entry in decoded_lines(payloads["original.jsonl"])
+    )
+    assert any(entry.get("id") == result_id for entry in decoded_lines(payloads["original.jsonl"]))
+
+
+def test_recovery_handles_parallel_batch_with_already_hidden_result(tmp_path):
+    history, assistant_id, result_ids = recovery_omission_history(
+        tmp_path, ("call-a|provider", "call-b|provider"), "error"
+    )
+    history.add("context_edit", targetId=result_ids[1], replacement=None)
+    original = history.encode().encode()
+
+    replacement, payloads, stats = prepare(original, tmp_path / uuid4().hex, 50)
+
+    appended = decoded_lines(replacement[len(original) :])
+    repairs = [entry for entry in appended if entry.get("type") == "context_edit"]
+    recovered = [
+        entry
+        for entry in repairs
+        if entry.get("targetId") in result_ids
+        and entry.get("parentId") == history.entries[-1]["id"]
+    ]
+    assert [entry["targetId"] for entry in recovered] == [result_ids[0]]
+    assert stats["recovery_omissions"] == [
+        {"assistant_entry_id": assistant_id, "result_entry_id": result_ids[0]}
+    ]
+    assert all(
+        "PRIVATE" not in payloads[name].decode() for name in ("history.jsonl", "history.txt")
+    )
+
+
+def test_recovery_ignores_omission_on_abandoned_branch(tmp_path):
+    history, _, abandoned_results = recovery_omission_history(tmp_path, stop_reason="aborted")
+    active_parent = history.entries[2]["id"]
+    history.parent = active_parent
+    history.user("active request " + "a" * 7000)
+    add_message(
+        history,
+        "assistant",
+        [{"type": "text", "text": "active answer"}],
+        provider="p",
+        model="m",
+        api="a",
+        stopReason="stop",
+        usage={},
+    )
+    history.user("newest " + "z" * 7000)
+    original = history.encode().encode()
+
+    replacement, payloads, stats = prepare(original, tmp_path / uuid4().hex, 50)
+
+    appended = decoded_lines(replacement[len(original) :])
+    assert not any(entry.get("targetId") in abandoned_results for entry in appended)
+    assert stats["recovery_omission_count"] == 0
+    assert all(
+        "PRIVATE" not in payloads[name].decode() for name in ("history.jsonl", "history.txt")
+    )
+
+
+@pytest.mark.parametrize("stop_reason", ["stop", "toolUse"])
+def test_hidden_nonfailed_tool_assistant_is_not_recovered(tmp_path, stop_reason):
+    history, _, _ = recovery_omission_history(tmp_path, stop_reason=stop_reason)
+    with pytest.raises(ValueError, match="orphan"):
+        prepare(history.encode().encode(), tmp_path / uuid4().hex, 50)
+
+
+def test_recovery_requires_complete_exact_raw_result_batch(tmp_path):
+    history, assistant_id, result_ids = recovery_omission_history(
+        tmp_path, ("call-a|provider", "call-b|provider")
+    )
+    history.entries = [entry for entry in history.entries if entry.get("id") != result_ids[1]]
+    for entry in history.entries:
+        if entry.get("parentId") == result_ids[1]:
+            entry["parentId"] = result_ids[0]
+    history.parent = history.entries[-1]["id"]
+    assert any(entry.get("targetId") == assistant_id for entry in history.entries)
+
+    with pytest.raises(ValueError, match="orphan"):
+        prepare(history.encode().encode(), tmp_path / uuid4().hex, 50)
+
+    exact, _, _ = recovery_omission_history(tmp_path, ("call-a|provider",))
+    result = next(
+        entry for entry in exact.entries if entry.get("message", {}).get("role") == "toolResult"
+    )
+    result["message"]["toolCallId"] = "call-a"
+    with pytest.raises(ValueError, match="orphan"):
+        prepare(exact.encode().encode(), tmp_path / uuid4().hex, 50)
+
+
+def test_recovery_refuses_duplicate_global_call_id_and_edited_result(tmp_path):
+    duplicate, _, _ = recovery_omission_history(tmp_path)
+    first_user_id = duplicate.entries[2]["id"]
+    prior_parent = duplicate.entries[2]["parentId"]
+    duplicate.entries.insert(
+        2,
+        {
+            "type": "message",
+            "id": "duplicate-assistant",
+            "parentId": prior_parent,
+            "timestamp": duplicate.timestamp,
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "toolCall",
+                        "id": "call-1",
+                        "name": "read",
+                        "arguments": {"path": "prior"},
+                    }
+                ],
+                "provider": "p",
+                "model": "m",
+                "api": "a",
+                "stopReason": "length",
+                "usage": {},
+            },
+        },
+    )
+    duplicate.entries[3]["parentId"] = "duplicate-assistant"
+    assert duplicate.entries[3]["id"] == first_user_id
+    with pytest.raises(ValueError, match="duplicate"):
+        prepare(duplicate.encode().encode(), tmp_path / uuid4().hex, 50)
+
+    edited, _, [result_id] = recovery_omission_history(tmp_path)
+    edited.add("context_edit", targetId=result_id, replacement={"content": "redacted"})
+    with pytest.raises(ValueError, match="edited orphan"):
+        prepare(edited.encode().encode(), tmp_path / uuid4().hex, 50)
+
+
 def test_completed_tool_exchange_is_not_split_and_output_is_full(tmp_path):
     history = tool_history(tmp_path)
     _, payloads, _ = prepare(history.encode().encode(), tmp_path / uuid4().hex, 55)
@@ -470,6 +667,8 @@ def test_archive_lifecycle_idempotence_manifest_and_safe_retrieval(archiver_setu
     request = HistoryArchiveRequest(percent=50)
     report = archiver.archive(str(agent.id), request)
     assert report["status"] == "completed"
+    assert report["recovery_omissions"] == []
+    assert report["recovery_omission_count"] == 0
     assert session.read_bytes().startswith(original)
     assert Path(report["archive"]).read_bytes() == original
     assert Path(report["history_file"]).is_file()

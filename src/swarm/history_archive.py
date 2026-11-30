@@ -342,6 +342,129 @@ def _tool_calls(contribution: dict) -> list[str]:
     return ids
 
 
+def _normalize_recovery_omissions(
+    records: list[dict], projection: tuple
+) -> tuple[list[dict], list[dict], list[dict[str, str]]]:
+    """Hide results Pi left visible after omitting a failed tool-call assistant.
+
+    Pi can persist a null context edit for a length/error/aborted assistant attempt while
+    leaving its completed tool results visible.  That creates an orphan in effective context.
+    Repair only this narrowly-proven shape: an original, unique call batch followed by the
+    exact raw result batch on the active effective branch.  The failed assistant stays hidden.
+    """
+    _, _, selected, edits, contributions = projection
+    visible = {item["entry"]["id"] for item in contributions}
+    selected_ids = {entry.get("id") for entry in selected}
+
+    # IDs must be globally unique among calls on the effective branch.  In particular, never
+    # guess which provider call an orphan belongs to, and never normalize provider suffixes.
+    call_occurrences: dict[str, int] = {}
+    for entry in selected:
+        if entry.get("type") != "message":
+            continue
+        message = entry.get("message")
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict) or block.get("type") != "toolCall":
+                continue
+            call_id = block.get("id")
+            if isinstance(call_id, str) and call_id:
+                call_occurrences[call_id] = call_occurrences.get(call_id, 0) + 1
+
+    repairs: list[tuple[str, str]] = []
+    recoverable_reasons = {"length", "error", "aborted"}
+    for index, assistant in enumerate(selected):
+        if assistant.get("type") != "message":
+            continue
+        message = assistant.get("message")
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        assistant_id = assistant.get("id")
+        if (
+            not isinstance(assistant_id, str)
+            or assistant_id not in edits
+            or edits[assistant_id] is not None
+            or message.get("stopReason") not in recoverable_reasons
+        ):
+            continue
+
+        # Validate the original assistant payload, never a projected replacement.
+        calls = _tool_calls({"role": "assistant", "content": message.get("content")})
+        if not calls:
+            continue
+        if any(call_occurrences.get(call_id) != 1 for call_id in calls):
+            raise ValueError("duplicate tool call ID across assistant messages")
+
+        expected = set(calls)
+        results: list[dict] = []
+        seen: set[str] = set()
+        complete = False
+        for entry in selected[index + 1 :]:
+            kind = entry.get("type")
+            if kind == "context_edit":
+                continue
+            if kind == "compaction" or kind in {"custom_message", "branch_summary"}:
+                break
+            if kind != "message":
+                continue  # Pi metadata does not interrupt an immediate message batch.
+            raw_message = entry.get("message")
+            if not isinstance(raw_message, dict) or raw_message.get("role") != "toolResult":
+                break
+            call_id = raw_message.get("toolCallId")
+            if not isinstance(call_id, str) or call_id not in expected or call_id in seen:
+                break
+            seen.add(call_id)
+            results.append(entry)
+            if seen == expected:
+                complete = True
+                break
+        if not complete:
+            continue
+
+        for result in results:
+            result_id = result.get("id")
+            if not isinstance(result_id, str) or result_id not in selected_ids:
+                raise ValueError("invalid recovery tool result entry")
+            if result_id in edits:
+                if edits[result_id] is not None:
+                    raise ValueError("edited orphan tool result cannot be recovered safely")
+                continue
+            if result_id in visible:
+                repairs.append((assistant_id, result_id))
+
+    if not repairs:
+        return records, [], []
+
+    repaired = list(records)
+    appended: list[dict] = []
+    omissions: list[dict[str, str]] = []
+    ids = {record.get("id") for record in records}
+    parent = records[-1].get("id")
+    timestamp = now().isoformat()
+    for assistant_id, result_id in repairs:
+        entry_id = uuid4().hex[:8]
+        while entry_id in ids:
+            entry_id = uuid4().hex[:8]
+        ids.add(entry_id)
+        edit = {
+            "type": "context_edit",
+            "id": entry_id,
+            "parentId": parent,
+            "timestamp": timestamp,
+            "targetId": result_id,
+            "replacement": None,
+        }
+        repaired.append(edit)
+        appended.append(edit)
+        parent = entry_id
+        omissions.append({"assistant_entry_id": assistant_id, "result_entry_id": result_id})
+    return repaired, appended, omissions
+
+
 def _validate_tools(contributions: list[dict]) -> None:
     pending: set[str] = set()
     used: set[str] = set()
@@ -506,7 +629,13 @@ def prepare(
     directory = Path(archive_directory)
     archive_id = _normal_archive_id(archive_id, directory)
     records = _parse_records(data)
-    header, branch, selected, edits, contributions = _project(records)
+    projection = _project(records)
+    repaired_records, repair_edits, recovery_omissions = _normalize_recovery_omissions(
+        records, projection
+    )
+    if repair_edits:
+        projection = _project(repaired_records)
+    header, branch, selected, edits, contributions = projection
     boundary, archived_bytes, total_bytes = _choose_boundary(contributions, percentage)
     archived = contributions[:boundary]
     kept = contributions[boundary:]
@@ -516,7 +645,7 @@ def prepare(
     if reference_bytes >= archived_bytes:
         raise ValueError("archive reference is not smaller than the context it would replace")
 
-    ids = {record.get("id") for record in records}
+    ids = {record.get("id") for record in repaired_records}
 
     def new_id() -> str:
         value = uuid4().hex[:8]
@@ -526,7 +655,7 @@ def prepare(
         return value
 
     timestamp = now()
-    parent = records[-1]["id"]
+    parent = repaired_records[-1]["id"]
     compact_id = new_id()
     compact: dict[str, Any] = {
         "type": "compaction",
@@ -543,12 +672,13 @@ def prepare(
             "archiveId": archive_id,
             "percentageRequested": percentage,
             "measurement": "serialized model-content UTF-8 bytes; not an exact token count",
+            "recoveryOmissionCount": len(recovery_omissions),
         },
     }
     system = _fold_system(branch, int(timestamp.timestamp() * 1000))
     if system is not None:
         compact["systemMessage"] = system
-    appended = [compact]
+    appended = [*repair_edits, compact]
     parent = compact_id
 
     branch_position = {entry["id"]: index for index, entry in enumerate(branch)}
@@ -629,6 +759,8 @@ def prepare(
         "compaction_entry_id": compact_id,
         "replacement_bytes": len(replacement),
         "replacement_sha256": digest(replacement),
+        "recovery_omissions": recovery_omissions,
+        "recovery_omission_count": len(recovery_omissions),
         "history_file": str(directory / "history.txt"),
         "manifest": str(directory / "manifest.json"),
     }

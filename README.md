@@ -2034,7 +2034,7 @@ archived/kept bytes and entry counts. It always keeps the newest user-message sp
 and whole recorded tool-call/result batches together. Final provider outcomes
 (`stop`, `toolUse`, `length`, `error`, `aborted`) are preserved as historical facts;
 a batch is eligible only when all its results are present and unambiguous. An
-archived failed/aborted attempt is not marked successful or rerun. Pending/deferred,
+archived failed/aborted attempt is not marked successful or rerun. If Pi explicitly hid a finalized recovery attempt but left its complete, uniquely matching tool results visible, archival appends matching omission edits for those leftover results. The omitted attempt and results remain in the exact raw backup; no tool is rerun and no result is invented. Ambiguous, duplicate, incomplete, explicitly replaced or unexplained orphan results still fail validation. Pending/deferred,
 unknown or missing assistant outcomes, incomplete tool batches, and sessions with
 no useful safe prefix are refused rather than guessed. An archive reference that would not reduce context is also refused.
 

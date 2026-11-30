@@ -447,3 +447,47 @@ console.log(JSON.stringify({names,details:result.details,text:result.content[0].
     assert output["text"].startswith("[History archive page:")
     assert "# Archived model context" in output["text"]
     assert store.get(agent.id).context_archive["status"] == "completed"
+
+
+@NATIVE
+def test_native_projection_omits_leftover_results_from_hidden_recovery_attempt(tmp_path):
+    from test_history_archive import recovery_omission_history
+
+    history, assistant_id, result_ids = recovery_omission_history(tmp_path)
+    source = history.encode().encode()
+    replacement, payloads, stats = prepare(source, tmp_path / uuid4().hex, 50)
+    assert replacement.startswith(source)
+    assert payloads["original.jsonl"] == source
+    assert stats["recovery_omission_count"] == 1
+    file = tmp_path / "replacement.jsonl"
+    file.write_bytes(replacement)
+    script = r"""
+const fs=await import('node:fs');
+const {buildSessionProjection}=await import(process.argv[1]+'/core/session-manager.js');
+const entries=fs.readFileSync(process.argv[2],'utf8').trim().split('\n').map(JSON.parse);
+const projection=buildSessionProjection(entries);
+const excluded=new Set(JSON.parse(process.argv[3]));
+if(projection.entries.some(entry=>excluded.has(entry.sourceEntry.id)))throw Error('recovery attempt remains visible');
+const pending=new Set();
+for(const message of projection.messages){
+  if(message.role==='assistant')for(const block of message.content||[])if(block.type==='toolCall')pending.add(block.id);
+  if(message.role==='toolResult'&&!pending.delete(message.toolCallId))throw Error('orphan result');
+}
+if(pending.size)throw Error('incomplete batch');
+console.log('Native recovery omission verified');
+"""
+    result = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            script,
+            pi_root().as_uri(),
+            str(file),
+            json.dumps([assistant_id, *result_ids]),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
