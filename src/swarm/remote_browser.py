@@ -236,7 +236,6 @@ class RemoteBrowser:
             if state is None:
                 state = {"port": port, "browser_id": None}
             expected_browser_id = state["browser_id"]
-            fresh_unbound_launch = expected_browser_id is None
             attempted_ports = {port}
             _private_directory(self.profile)
             for attempt in range(5):
@@ -248,8 +247,7 @@ class RemoteBrowser:
                     break
                 except (RuntimeError, ValueError, OSError) as exc:
                     can_relocate = (
-                        fresh_unbound_launch
-                        and getattr(exc, "code", None) == "port_occupied"
+                        getattr(exc, "code", None) == "port_occupied"
                         and getattr(exc, "definite", None) is True
                         and getattr(exc, "started", None) is False
                         and attempt < 4

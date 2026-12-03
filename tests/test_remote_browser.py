@@ -258,6 +258,58 @@ def test_fresh_launch_relocates_after_definite_preflight_port_collision(
     assert launcher.spawns == 1
 
 
+@pytest.mark.parametrize("executable", ["/chromium", "/msedge", "wsl:msedge"])
+def test_launch_relocates_after_port_collision_with_saved_browser_state(
+    tmp_path, monkeypatch, executable
+):
+    first_port, replacement_port = 42501, 42502
+    old_browser_id = "22222222-2222-4222-8222-222222222222"
+    monkeypatch.setattr("swarm.remote_browser._free_port", lambda: replacement_port)
+
+    class CollisionLauncher:
+        def __init__(self):
+            self.launches = []
+            self.free_ports = []
+
+        def free_port(self, *, executable=None, excluded=None):
+            assert executable == "wsl:msedge"
+            self.free_ports.append(set(excluded))
+            return replacement_port
+
+        def launch(self, port, **options):
+            self.launches.append((port, options))
+            if len(self.launches) == 1:
+                raise edgemcp_launcher.BrowserPortOccupied("occupied")
+            return {
+                "started": True,
+                "already_running": False,
+                "browser": "Microsoft Edge/Fake",
+                "browser_id": "11111111-1111-4111-8111-111111111111",
+            }
+
+    launcher = CollisionLauncher()
+    remote = RemoteBrowser(
+        tmp_path,
+        {"enabled": True, "headless": False, "cdp_port": 0, "executable": executable},
+        launcher=launcher,
+    )
+    remote._write_state(first_port, old_browser_id)
+
+    result = remote.launch()
+
+    assert result["running"] is True
+    assert [port for port, _options in launcher.launches] == [first_port, replacement_port]
+    assert launcher.launches[0][1]["expected_browser_id"] == old_browser_id
+    assert launcher.launches[1][1]["expected_browser_id"] is None
+    assert json.loads(remote.state_path.read_text()) == {
+        "version": 1,
+        "port": replacement_port,
+        "browser_id": "11111111-1111-4111-8111-111111111111",
+    }
+    if executable == "wsl:msedge":
+        assert launcher.free_ports == [{first_port}]
+
+
 def test_fresh_launch_stops_after_five_occupied_candidates(tmp_path, monkeypatch):
     ports = iter([42001, 42002, 42003, 42004, 42005])
     monkeypatch.setattr("swarm.remote_browser._free_port", lambda: next(ports))
@@ -774,6 +826,30 @@ def test_native_launcher_classifies_occupied_preflight_without_spawning(tmp_path
     assert caught.value.started is False
     assert caught.value.code == "port_occupied"
     assert spawned == []
+
+
+def test_native_launcher_relocatable_when_port_races_with_browser_spawn(tmp_path, monkeypatch):
+    import errno
+
+    profile = tmp_path / "profile"
+    monkeypatch.setattr(edgemcp_launcher, "probe_identity", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(edgemcp_launcher, "_find_browser", lambda _executable: "/browser")
+    monkeypatch.setattr(edgemcp_launcher, "_port_is_locally_available", lambda _port: True)
+    monkeypatch.setattr(
+        edgemcp_launcher.subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError(errno.EADDRINUSE, "occupied")),
+    )
+    key = (49155, str(profile.resolve()))
+    edgemcp_launcher._ATTEMPTS.pop(key, None)
+    edgemcp_launcher._READY.discard(key)
+
+    with pytest.raises(edgemcp_launcher.BrowserPortOccupied) as caught:
+        edgemcp_launcher.launch(key[0], executable="/browser", profile=profile)
+
+    assert caught.value.code == "port_occupied"
+    assert caught.value.definite is True
+    assert caught.value.started is False
 
 
 def test_launcher_rejects_unrecorded_existing_browser(tmp_path, monkeypatch):

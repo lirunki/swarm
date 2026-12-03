@@ -6,6 +6,7 @@ retrying a slow launch from creating a second browser.
 """
 from __future__ import annotations
 
+import errno
 import ipaddress
 import json
 import os
@@ -554,6 +555,10 @@ def launch(
                 try:
                     process = subprocess.Popen(command, **options)
                 except OSError as exc:
+                    if exc.errno == errno.EADDRINUSE or getattr(exc, "winerror", None) == 10048:
+                        raise BrowserPortOccupied(
+                            f"CDP port {port} became occupied before browser launch"
+                        ) from exc
                     raise DefiniteLaunchFailure(f"Could not start browser: {exc}") from exc
             _ATTEMPTS[key] = process
 
@@ -592,6 +597,10 @@ def launch(
                 _ATTEMPTS.pop(key, None)
                 if executable == wsl_edge.SENTINEL:
                     wsl_edge.forget(port, profile_path)
+                elif not _port_is_locally_available(port):
+                    raise BrowserPortOccupied(
+                        f"CDP port {port} became occupied before browser startup completed"
+                    )
                 raise DefiniteLaunchFailure(
                     f"Browser exited with code {code} before CDP became ready on port {port}"
                 )
