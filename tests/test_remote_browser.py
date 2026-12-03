@@ -310,6 +310,58 @@ def test_launch_relocates_after_port_collision_with_saved_browser_state(
         assert launcher.free_ports == [{first_port}]
 
 
+def test_wsl_selects_windows_port_before_first_launch(tmp_path):
+    events = []
+    port = 42700
+
+    class WslLauncher:
+        def free_port(self, *, executable=None, excluded=None):
+            events.append(("select", executable, set(excluded or ())))
+            return port
+
+        def launch(self, selected_port, **_options):
+            events.append(("launch", selected_port))
+            return {
+                "started": True,
+                "already_running": False,
+                "browser": "Microsoft Edge/Fake",
+                "browser_id": "11111111-1111-4111-8111-111111111111",
+            }
+
+    remote = RemoteBrowser(
+        tmp_path,
+        {"enabled": True, "headless": False, "cdp_port": 0, "executable": "wsl:msedge"},
+        launcher=WslLauncher(),
+    )
+
+    assert remote.launch()["running"] is True
+    assert events == [("select", "wsl:msedge", set()), ("launch", port)]
+    assert json.loads(remote.state_path.read_text())["port"] == port
+
+
+def test_saved_unbound_state_selects_available_port_before_launch(tmp_path, monkeypatch):
+    old_port, available_port = 42701, 42702
+    launcher = FakeLauncher()
+    remote = RemoteBrowser(
+        tmp_path,
+        {"enabled": True, "headless": False, "cdp_port": 0},
+        launcher=launcher,
+    )
+    remote._write_state(old_port)
+    selected = []
+
+    def choose(executable, excluded):
+        selected.append((executable, set(excluded)))
+        return available_port
+
+    monkeypatch.setattr(remote, "_new_port", choose)
+
+    assert remote.launch()["running"] is True
+    assert selected == [(None, {old_port})]
+    assert [port for port, _options in launcher.launches] == [available_port]
+    assert json.loads(remote.state_path.read_text())["port"] == available_port
+
+
 def test_wsl_launch_retries_more_than_five_windows_port_collisions(tmp_path):
     ports = iter(range(42600, 42608))
 

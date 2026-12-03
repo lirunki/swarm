@@ -859,7 +859,7 @@
     }
     async remove(id) {
       const item = this.registry?.browsers.find(browser => browser.id === id);
-      if (!item || item.kind === 'managed' && (item.running || item.state !== 'stopped') || this.saving) return false;
+      if (!item || item.kind === 'managed' && (item.running || item.state === 'busy') || this.saving) return false;
       const fields = {id: item.id};
       if (!this.confirm(`Remove browser entry “${item.name}”?`)) return false;
       return this.mutate('remove', fields);
@@ -881,7 +881,7 @@
         this.apply(fresh);
         const current = snapshot.id ? fresh.browsers.find(item => item.id === snapshot.id) : null;
         const staleLifecycle = action === 'stop' && (!current || current.kind !== 'managed' || !current.running || !current.can_stop) ||
-          action === 'remove' && (!current || current.kind === 'managed' && (current.running || current.state !== 'stopped')) ||
+          action === 'remove' && (!current || current.kind === 'managed' && (current.running || current.state === 'busy')) ||
           action === 'rename' && !current;
         if (staleLifecycle) { this.error = 'Browser state changed. Review the refreshed list and try again.'; return false; }
         const body = {revision: knownRevision, request_id, ...snapshot};
@@ -925,7 +925,7 @@
         const busy = this.loading || this.saving || this.uncertain;
         const rename = this.makeButton(doc, 'Rename', () => void this.rename(item.id), busy);
         const stop = this.makeButton(doc, 'Stop', () => void this.stop(item.id), busy || item.kind !== 'managed' || !item.running || !item.can_stop, true);
-        const remove = this.makeButton(doc, 'Remove', () => void this.remove(item.id), busy || item.kind === 'managed' && (item.running || item.state !== 'stopped'), true);
+        const remove = this.makeButton(doc, 'Remove', () => void this.remove(item.id), busy || item.kind === 'managed' && (item.running || item.state === 'busy'), true);
         for (const button of [rename, stop, remove]) if (button) row.appendChild?.(button);
         rows.push(row);
       }

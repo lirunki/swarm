@@ -229,12 +229,32 @@ class RemoteBrowser:
                 self._launch_results.pop(key, None)
             state = self._read_state()
             try:
-                port = state["port"] if state else self._port(config["executable"])
+                if state is None:
+                    port = self._port(config["executable"])
+                    state = {"port": port, "browser_id": None}
+                else:
+                    port = state["port"]
+                    expected_browser_id = state["browser_id"]
+                    identity = None
+                    try:
+                        identity = self._launcher.probe_identity(port)
+                    except (RuntimeError, ValueError, OSError):
+                        # An unprobeable old port is not a safe launch target.
+                        identity = None
+                    if (
+                        identity is None
+                        or expected_browser_id is None
+                        or identity["browser_id"] != expected_browser_id
+                    ):
+                        # Reuse a saved port only for its exact verified browser.
+                        # Otherwise choose an available candidate before launch;
+                        # never attach to or stop a foreign listener on stale state.
+                        port = self._new_port(config["executable"], {port})
+                        self._write_state(port, None)
+                        state = {"port": port, "browser_id": None}
             except (RuntimeError, ValueError, OSError) as exc:
                 self._last_error = str(exc)
                 raise self._browser_error(exc) from exc
-            if state is None:
-                state = {"port": port, "browser_id": None}
             expected_browser_id = state["browser_id"]
             attempted_ports = {port}
             _private_directory(self.profile)

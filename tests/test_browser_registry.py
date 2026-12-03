@@ -236,6 +236,22 @@ def test_legacy_external_record_defaults_host_without_rewriting_file(tmp_path):
     assert path.read_text() == content
 
 
+def test_managed_remove_allowed_when_stopped_endpoint_is_unreachable(registry, monkeypatch):
+    value, launcher = registry
+    launched = value.launch(operation(0, name="Stale", executable=None, headless=True))
+    browser_id = launched["operation"]["browser_id"]
+    monkeypatch.setattr(
+        launcher,
+        "probe_identity",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("unreachable CDP")),
+    )
+
+    removed = value.remove(operation(1, id=browser_id))
+
+    assert removed["browsers"] == []
+    assert value.list()["browsers"] == []
+
+
 def test_managed_remove_refuses_running_then_preserves_profile_after_stop(registry):
     value, launcher = registry
     launch_request = operation(0, name="Managed", executable=None, headless=True)

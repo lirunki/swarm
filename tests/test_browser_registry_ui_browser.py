@@ -74,14 +74,14 @@ def dashboard_state():
     }
 
 
-def managed(identifier, name, *, headless=True, executable="/opt/chromium"):
+def managed(identifier, name, *, headless=True, executable="/opt/chromium", running=True, state=None):
     return {
         "id": identifier,
         "name": name,
         "kind": "managed",
         "port": 9300 + len(name),
-        "running": True,
-        "state": "running",
+        "running": running,
+        "state": state or ("running" if running else "stopped"),
         "can_stop": True,
         "headless": headless,
         "executable": executable,
@@ -212,7 +212,7 @@ class RegistryAPI:
                 item.update(running=False, state="stopped")
             else:
                 assert item["kind"] == "external" or (
-                    not item["running"] and item["state"] == "stopped"
+                    not item["running"] and item["state"] in {"stopped", "error"}
                 )
                 registry["browsers"].remove(item)
         registry["revision"] += 1
@@ -452,6 +452,26 @@ def test_settings_manages_multiple_named_instances_without_legacy_enable_or_pane
         )
         assert dialog.evaluate("node => node.scrollWidth <= node.clientWidth")
         assert page.evaluate("document.body.scrollWidth <= innerWidth")
+        assert not errors
+    finally:
+        context.close()
+
+
+def test_managed_error_instance_can_be_removed(static_url, chromium_browser):
+    api = RegistryAPI()
+    stale_id = "77777777-7777-4777-8777-777777777777"
+    api.registries["local"]["browsers"].append(
+        managed(stale_id, "Stale Error", running=False, state="error")
+    )
+    context, page, errors = open_page(chromium_browser, static_url, api)
+    try:
+        _dialog, section = open_settings(page)
+        stale = row(section, "Stale Error")
+        playwright.expect(stale).to_have_count(1)
+        assert stale.get_by_role("button", name="Remove", exact=True).is_enabled()
+        page.once("dialog", lambda prompt: prompt.accept())
+        stale.get_by_role("button", name="Remove", exact=True).click()
+        playwright.expect(row(section, "Stale Error")).to_have_count(0)
         assert not errors
     finally:
         context.close()
