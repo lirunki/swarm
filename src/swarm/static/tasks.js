@@ -50,7 +50,8 @@ globalThis.SwarmTasks = class {
       this.list.replaceChildren();
       for (const task of tasks) {
         const entry = document.createElement('button');
-        entry.type = 'button'; entry.className = 'folder-entry'; entry.textContent = task.name;
+        entry.type = 'button'; entry.className = 'folder-entry';
+        entry.textContent = task.read_only ? `${task.name} (bundled)` : task.name;
         entry.addEventListener('click', () => this.openEditor(task));
         this.list.append(entry);
       }
@@ -62,9 +63,15 @@ globalThis.SwarmTasks = class {
 
   openEditor(task) {
     this.editing = task; this.editorVersion++;
-    this.editorForm.reset(); this.editorForm.querySelector('[type=submit]').disabled = false;
-    this.delete.hidden = !task; this.delete.disabled = false;
-    document.getElementById('task-editor-title').textContent = task ? 'Edit Task' : 'Add Task';
+    const readOnly = task?.read_only === true;
+    this.editorForm.reset();
+    const submit = this.editorForm.querySelector('[type=submit]');
+    submit.hidden = readOnly; submit.disabled = readOnly;
+    this.delete.hidden = !task || readOnly; this.delete.disabled = readOnly;
+    for (const field of ['name', 'prompt', 'folder', 'input_files', 'cleanup_prompt']) {
+      this.editorForm.elements[field].readOnly = readOnly;
+    }
+    document.getElementById('task-editor-title').textContent = readOnly ? 'Bundled Task (read only)' : task ? 'Edit Task' : 'Add Task';
     if (task) {
       for (const field of ['name', 'prompt', 'folder', 'cleanup_prompt']) this.editorForm.elements[field].value = task[field] ?? '';
       this.editorForm.elements.input_files.value = task.input_files.join('\n');
@@ -76,7 +83,7 @@ globalThis.SwarmTasks = class {
     const task = this.editing, context = this.context(), version = this.editorVersion;
     const current = () => this.editor.open && this.context() === context && this.editorVersion === version;
     const submit = this.editorForm.querySelector('[type=submit]');
-    if (submit.disabled || (remove && !task)) return;
+    if (submit.disabled || task?.read_only || (remove && !task)) return;
     const body = Object.fromEntries(new FormData(this.editorForm));
     body.input_files = SwarmTasks.paths(body.input_files); body.cleanup_prompt ||= null;
     submit.disabled = true; this.delete.disabled = true; this.error(this.editor);

@@ -11,6 +11,8 @@ from swarm.tasks import MAX_TASK_BODY, Tasks
 
 BASE = "/api/tasks"
 SAMPLE = {"name": "Backup", "prompt": "Summarize the report", "folder": "./not-created"}
+BOT_ID = "4e614ce8-6414-4752-9616-4b225a477f84"
+BOT_PATH = f"{BASE}/{BOT_ID}"
 
 
 def app_for(home, **kwargs):
@@ -20,7 +22,8 @@ def app_for(home, **kwargs):
 def test_crud_search_and_persistence(tmp_path):
     home = tmp_path / "home"
     with TestClient(app_for(home)) as client:
-        assert client.get(BASE).json() == {"tasks": []}
+        bot = client.get(BOT_PATH).json()
+        assert client.get(BASE).json() == {"tasks": [bot]}
         response = client.post(BASE, json=SAMPLE | {"name": "  Backup  "})
         assert response.status_code == 201
         first = response.json()
@@ -44,11 +47,15 @@ def test_crud_search_and_persistence(tmp_path):
         assert updated.status_code == 200 and updated.json()["id"] == first["id"]
         assert client.get(path).json() == updated.json()
         assert client.post(BASE, json=SAMPLE | {"name": "alpha"}).status_code == 201
-        assert [item["name"] for item in client.get(BASE).json()["tasks"]] == ["alpha", "Backup"]
+        assert [item["name"] for item in client.get(BASE).json()["tasks"]] == [
+            "alpha",
+            "Backup",
+            "Long-lived Bot",
+        ]
         for query in (" baCKUP ", "SSCRAPE", "Present.csv", "RECAP"):
             assert client.get(BASE, params={"q": query}).json() == {"tasks": [updated.json()]}
         assert len(client.get(BASE, params={"q": "summarize"}).json()["tasks"]) == 2
-        assert client.get(BASE, params={"q": "missing"}).json() == {"tasks": []}
+        assert client.get(BASE, params={"q": "no-task-with-this-title"}).json() == {"tasks": []}
         assert client.get("/api/state").json()["agents"] == []
 
     with TestClient(app_for(home)) as client:
@@ -65,7 +72,30 @@ def test_crud_search_and_persistence(tmp_path):
         ):
             assert client.request(method, path + suffix, json=body).status_code == 404
         assert client.get(BASE + "/not-a-uuid").status_code == 404
-        assert [item["name"] for item in client.get(BASE).json()["tasks"]] == ["alpha"]
+        assert [item["name"] for item in client.get(BASE).json()["tasks"]] == [
+            "alpha",
+            "Long-lived Bot",
+        ]
+
+
+def test_bundled_bot_is_searchable_renderable_and_not_writable(tmp_path):
+    with TestClient(app_for(tmp_path)) as client:
+        bot = client.get(BOT_PATH).json()
+        assert bot["name"] == "Long-lived Bot" and bot["read_only"] is True
+        assert client.get(BASE, params={"q": "loopback"}).json() == {"tasks": [bot]}
+        assert [p["name"] for p in bot["parameters"]] == [
+            "botName",
+            "soul",
+            "agentSeed",
+            "workspace",
+        ]
+        data = client.post(BOT_PATH + "/render", json={"values": {"botName": "Atlas"}}).json()
+        assert "You are Atlas" in data["prompt"] and "AGENTS.override.md" in data["prompt"]
+        assert data["folder"] == "~/swarm-bots/atlas"
+        assert client.patch(BOT_PATH, json={"name": "Overwrite"}).status_code == 409
+        assert client.delete(BOT_PATH).status_code == 409
+        assert client.get(BOT_PATH).json() == bot
+        assert not (tmp_path / "tasks.json").exists()
 
 
 def test_only_name_is_required_and_blank_fields_can_be_saved(tmp_path):
@@ -127,7 +157,7 @@ def test_parameters_are_discovered_and_rendered_literally_without_saving(tmp_pat
         assert override.json()["cleanup_prompt"] == "!  override"
         assert override.json()["input_files"][0] == "/override"
         assert client.get(path).json() == saved
-        assert client.get(BASE).json() == {"tasks": [saved]}
+        assert saved in client.get(BASE).json()["tasks"]
         for invalid in (
             {},
             {"values": []},
@@ -149,7 +179,7 @@ def test_conflicting_explicit_defaults_are_rejected_without_saving(tmp_path):
         template = {"name": "Defaults", "prompt": "{x:}{x:}", "folder": "{x}"}
         rejected = client.post(BASE, json=template | {"folder": "{x:other}"})
         assert rejected.status_code == 400
-        assert client.get(BASE).json() == {"tasks": []}
+        assert client.get(BASE, params={"q": "Defaults"}).json() == {"tasks": []}
 
         saved = client.post(BASE, json=template).json()
         path = f"{BASE}/{saved['id']}"
@@ -201,7 +231,7 @@ def test_mutations_across_store_instances_do_not_lose_updates(tmp_path):
         right.result()
         created = list(pool.map(lambda _: Tasks(tmp_path).create(SAMPLE), range(12)))
     assert len({task["id"] for task in created}) == 12
-    assert len(registry.list()) == 13
+    assert len([item for item in registry.list() if not item.get("read_only")]) == 13
     assert registry.get(task_id)["name"] == "Updated"
     assert registry.get(task_id)["folder"] == "/updated"
 
@@ -256,11 +286,13 @@ def test_federated_tasks_are_authenticated_and_destination_local(pair):
     both = headers | {"X-Swarm-Authorization": "Bearer " + auth["token"]}
     status, task = http(base, endpoint, "POST", SAMPLE, both)
     assert status == 201
-    assert http(base, BASE, headers=headers) == (200, {"tasks": []})
+    status, bot = http(base, BOT_PATH, headers=headers)
+    assert status == 200 and bot["read_only"] is True
+    assert http(base, BASE, headers=headers) == (200, {"tasks": [bot]})
     assert http(base, endpoint + "?q=Backup", headers=both) == (200, {"tasks": [task]})
     assert Tasks(app_b.state.controller.store.home).get(task["id"]) == task
     path = f"{endpoint}/{task['id']}"
     assert http(base, path, "PATCH", {"prompt": "{target:beta}"}, both)[0] == 200
     assert http(base, path + "/render", "POST", {"values": {}}, both)[1]["prompt"] == "beta"
     assert http(base, path, "DELETE", headers=both)[0] == 204
-    assert http(base, endpoint, headers=both) == (200, {"tasks": []})
+    assert http(base, endpoint, headers=both) == (200, {"tasks": [bot]})

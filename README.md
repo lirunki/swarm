@@ -511,8 +511,14 @@ conservatively blocks while any native Pi has an unknown working folder.
   from the configured Pi executable's available model catalog (`pi --list-models`) and
   identifies Pi's configured default without exposing credentials.
 - **Tasks:** Open the notification bell and choose **Tasks** (next to Settings) to
-  add, search, edit, or delete reusable templates on the selected Swarm. Only the
-  Task name is required. In **New agent**, select a Task to prefill the goal,
+  add, search, edit, or delete reusable templates on the selected Swarm. The same
+  list includes read-only Tasks shipped with the controller, such as **Long-lived
+  Bot**. Bundled definitions live in `src/swarm/task-definitions/` (one JSON file
+  per Task, with a stable UUID `id` and the usual Task fields); runtime Tasks
+  remain in `$SWARM_HOME/tasks.json`. To launch Long-lived Bot, select it, set
+  `botName` and any other overrides, then enter the agent Name. Its workspace
+  must already exist on the selected Swarm; use a different folder per bot.
+  Only the Task name is required when saving a definition. In **New agent**, select a Task to prefill the goal,
   working folder, input file paths, and cleanup prompt. You can override any
   prefilled field; launching an agent does not change the Task. In any template
   value except the name, use `{paramName}` for a required parameter or

@@ -1,4 +1,4 @@
-"""Local reusable task definitions and literal parameter substitution."""
+"""Bundled and local task definitions with literal parameter substitution."""
 
 from __future__ import annotations
 
@@ -15,11 +15,16 @@ from .store import atomic_write
 MAX_TASK_BODY = 256 * 1024
 MAX_TASK_RENDER = 512 * 1024
 MAX_TASK_STORE = 8 * 1024 * 1024
+BUNDLED_DIR = Path(__file__).with_name("task-definitions")
 TOKEN = re.compile(r"(?<!\{)\{([A-Za-z_][A-Za-z0-9_]*)(?::([^{}\r\n]*))?\}(?!\})")
 FIELDS = {"name", "prompt", "folder", "input_files", "cleanup_prompt"}
 
 
 class TaskNotFound(LookupError):
+    pass
+
+
+class TaskReadOnly(RuntimeError):
     pass
 
 
@@ -87,10 +92,11 @@ def _parameters(task: dict) -> dict[str, str | None]:
     return parameters
 
 
-def _public(task_id: str, task: dict) -> dict:
+def _public(task_id: str, task: dict, *, read_only: bool = False) -> dict:
     return {
         "id": task_id,
         **task,
+        **({"read_only": True} if read_only else {}),
         "parameters": [
             {"name": name, "default": default} for name, default in _parameters(task).items()
         ],
@@ -98,11 +104,39 @@ def _public(task_id: str, task: dict) -> dict:
 
 
 class Tasks:
-    """One registry per Swarm home, with atomic reads and serialized mutations."""
+    """Read bundled definitions alongside the writable per-home registry."""
 
-    def __init__(self, home: Path):
+    def __init__(self, home: Path, *, bundled_dir: Path = BUNDLED_DIR):
         self.path = home / "tasks.json"
         self.lock_path = home / "locks" / "tasks.lock"
+        self.bundled_dir = bundled_dir
+
+    def _bundled(self) -> dict[str, dict]:
+        tasks = {}
+        for path in sorted(self.bundled_dir.glob("*.json")):
+            try:
+                with path.open("rb") as stream:
+                    raw = stream.read(MAX_TASK_BODY + 1)
+                if len(raw) > MAX_TASK_BODY:
+                    raise ValueError()
+                task = json.loads(raw)
+                if not isinstance(task, dict):
+                    raise ValueError()
+                task_id = task.pop("id", None)
+                if (
+                    not isinstance(task_id, str)
+                    or str(UUID(task_id)) != task_id
+                    or task_id in tasks
+                ):
+                    raise ValueError()
+                tasks[task_id] = _normalize(task)
+            except (OSError, ValueError, RecursionError):
+                raise RuntimeError(f"Invalid bundled Task definition: {path.name}") from None
+        return tasks
+
+    def _require_writable(self, task_id: str) -> None:
+        if task_id in self._bundled():
+            raise TaskReadOnly("Bundled Tasks are read-only")
 
     @contextmanager
     def _locked(self) -> Iterator[None]:
@@ -146,9 +180,10 @@ class Tasks:
 
     def list(self, query: str = "") -> list[dict]:
         query = query.strip().casefold()
-        tasks = self._read()
+        bundled = self._bundled()
+        tasks = self._read() | bundled
         return [
-            _public(task_id, task)
+            _public(task_id, task, read_only=task_id in bundled)
             for task_id, task in sorted(
                 tasks.items(), key=lambda item: (item[1]["name"].casefold(), item[0])
             )
@@ -160,17 +195,22 @@ class Tasks:
         task = _normalize(body)
         with self._locked():
             tasks = self._read()
+            bundled = self._bundled()
             task_id = str(uuid4())
-            while task_id in tasks:
+            while task_id in tasks or task_id in bundled:
                 task_id = str(uuid4())
             tasks[task_id] = task
             self._save(tasks)
         return _public(task_id, task)
 
     def get(self, task_id: str) -> dict:
+        bundled = self._bundled()
+        if task_id in bundled:
+            return _public(task_id, bundled[task_id], read_only=True)
         return _public(task_id, self._lookup(self._read(), task_id))
 
     def update(self, task_id: str, changes: dict) -> dict:
+        self._require_writable(task_id)
         _check_fields(changes)
         with self._locked():
             tasks = self._read()
@@ -180,6 +220,7 @@ class Tasks:
         return _public(task_id, task)
 
     def delete(self, task_id: str) -> None:
+        self._require_writable(task_id)
         with self._locked():
             tasks = self._read()
             self._lookup(tasks, task_id)

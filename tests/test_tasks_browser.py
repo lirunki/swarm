@@ -95,10 +95,23 @@ def test_tasks_library_crud_and_search(tasks_page, tmp_path):
     expect(editor).to_be_hidden()
     expect(listing).to_have_text("No Tasks found.")
     search.clear()
-    expect(listing.get_by_role("button")).to_have_text(["Daily briefing"])
+    expect(listing.get_by_role("button")).to_have_text(
+        ["Daily briefing", "Long-lived Bot (bundled)"]
+    )
     saved = api.get("/api/tasks")
     assert saved.ok, saved.text()
-    assert saved.json() == {"tasks": [seed.json()]}
+    assert [task for task in saved.json()["tasks"] if not task.get("read_only")] == [seed.json()]
+
+
+def test_bundled_task_is_viewable_but_not_editable(tasks_page):
+    page, _ = tasks_page
+    page.locator("#notifications-button").click()
+    page.locator("#notifications-dialog").get_by_role("button", name="Tasks", exact=True).click()
+    page.locator("#task-list").get_by_role("button", name="Long-lived Bot (bundled)").click()
+    editor = page.get_by_role("dialog", name="Bundled Task (read only)")
+    expect(editor.locator('[name="prompt"]')).to_have_attribute("readonly", "")
+    expect(editor.locator('button[type="submit"]')).to_be_hidden()
+    expect(editor.locator("#task-delete")).to_be_hidden()
 
 
 @pytest.mark.parametrize("required", [False, True], ids=["all-defaults", "required-and-default"])
