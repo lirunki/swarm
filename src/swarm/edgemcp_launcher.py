@@ -107,7 +107,9 @@ def free_port(*, executable: str | None = None, excluded: set[int] | None = None
     else:
         # A WSL socket chosen on Linux need not be free on Windows. Ask Windows
         # first, then reject candidates which are simultaneously busy in WSL.
-        for _ in range(5):
+        # Windows can return ports from dynamic/excluded ranges which its later
+        # Edge bind rejects; sample a bounded number of alternatives.
+        for _ in range(20):
             candidate = wsl_edge.choose_port()
             if candidate not in excluded and _port_is_locally_available(candidate):
                 return candidate

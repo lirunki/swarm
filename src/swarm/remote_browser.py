@@ -238,7 +238,12 @@ class RemoteBrowser:
             expected_browser_id = state["browser_id"]
             attempted_ports = {port}
             _private_directory(self.profile)
-            for attempt in range(5):
+            # Windows may reserve a port between PowerShell's temporary bind
+            # and Edge opening its CDP listener. Give WSL Edge a larger bounded
+            # retry budget because each candidate is selected in Windows' socket
+            # namespace; keep native launch retries conservative.
+            max_attempts = 20 if config["executable"] == "wsl:msedge" else 5
+            for attempt in range(max_attempts):
                 try:
                     launched = self._launcher.launch(
                         port, executable=config["executable"], profile=self.profile,
@@ -250,7 +255,7 @@ class RemoteBrowser:
                         getattr(exc, "code", None) == "port_occupied"
                         and getattr(exc, "definite", None) is True
                         and getattr(exc, "started", None) is False
-                        and attempt < 4
+                        and attempt < max_attempts - 1
                     )
                     if can_relocate:
                         try:

@@ -310,6 +310,52 @@ def test_launch_relocates_after_port_collision_with_saved_browser_state(
         assert launcher.free_ports == [{first_port}]
 
 
+def test_wsl_launch_retries_more_than_five_windows_port_collisions(tmp_path):
+    ports = iter(range(42600, 42608))
+
+    class WslCollisionLauncher:
+        def __init__(self):
+            self.launches = []
+            self.selected = []
+
+        def free_port(self, *, executable=None, excluded=None):
+            assert executable == "wsl:msedge"
+            excluded = set(excluded or ())
+            while True:
+                port = next(ports)
+                if port not in excluded:
+                    self.selected.append((port, excluded))
+                    return port
+
+        def launch(self, port, **options):
+            self.launches.append((port, options))
+            if len(self.launches) <= 6:
+                raise edgemcp_launcher.wsl_edge.WslEdgeLaunchError(
+                    "The requested Windows loopback port is occupied",
+                    started=False,
+                    definite=True,
+                    code="port_occupied",
+                )
+            return {
+                "started": True,
+                "already_running": False,
+                "browser": "Microsoft Edge/Fake",
+                "browser_id": "11111111-1111-4111-8111-111111111111",
+            }
+
+    launcher = WslCollisionLauncher()
+    remote = RemoteBrowser(
+        tmp_path,
+        {"enabled": True, "headless": False, "cdp_port": 0, "executable": "wsl:msedge"},
+        launcher=launcher,
+    )
+
+    assert remote.launch()["running"] is True
+    assert [port for port, _options in launcher.launches] == list(range(42600, 42607))
+    assert len(launcher.selected) == 7
+    assert json.loads(remote.state_path.read_text())["port"] == 42606
+
+
 def test_fresh_launch_stops_after_five_occupied_candidates(tmp_path, monkeypatch):
     ports = iter([42001, 42002, 42003, 42004, 42005])
     monkeypatch.setattr("swarm.remote_browser._free_port", lambda: next(ports))
