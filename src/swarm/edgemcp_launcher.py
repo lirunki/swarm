@@ -532,6 +532,14 @@ def launch(
                 ]
                 if headless:
                     command.append("--headless=new")
+                # Android/Termux may not be able to launch Chromium's GPU and
+                # utility subprocesses from this app namespace. Software-only
+                # single-process mode keeps CDP page rendering/screenshot capture
+                # working there, at the cost of disabling system proxy resolution.
+                if sys.platform != "win32" and "ANDROID_ROOT" in os.environ:
+                    command.extend(
+                        ("--single-process", "--no-zygote", "--disable-gpu", "--disable-gpu-compositing")
+                    )
                 command.append("about:blank")
                 options = dict(
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

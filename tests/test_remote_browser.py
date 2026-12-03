@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import UUID
@@ -557,6 +558,11 @@ def test_launcher_keeps_one_attempt_and_accepts_chromium(tmp_path, monkeypatch):
     assert "--remote-debugging-address=127.0.0.1" in command
     assert f"--user-data-dir={profile.resolve()}" in command
     assert "--headless=new" in command
+    if "ANDROID_ROOT" in os.environ and sys.platform != "win32":
+        for flag in ("--single-process", "--no-zygote", "--disable-gpu", "--disable-gpu-compositing"):
+            assert flag in command
+    else:
+        assert "--single-process" not in command
     assert "DevToolsActivePort" not in " ".join(command)
     assert options["shell"] is False
 
