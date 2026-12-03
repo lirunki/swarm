@@ -8,12 +8,13 @@ import json
 import logging
 import os
 import random
+import re
 import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
@@ -21,6 +22,7 @@ from uuid import uuid4
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
+from .messaging import CLEANUP_TIMEOUT_SECONDS
 from .relay import NODE_ID, PROTOCOL_VERSION
 
 log = logging.getLogger(__name__)
@@ -35,6 +37,13 @@ MAX_RPC_REQUEST = 512 * 1024
 MAX_RPC_RESPONSE = 129 * 1024 * 1024
 RPC_CHUNK = 384 * 1024
 ALLOWED_METHODS = {"GET", "POST", "PATCH", "DELETE"}
+_AGENT_PATH = re.compile(
+    r"/api/agents/(?i:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
+    r"(?P<archive>/archive-and-forget)?"
+)
+# Allow headroom for launching Pi and finalizing the mutation after the cleanup wait.
+_CLEANUP_LOCAL_TIMEOUT = CLEANUP_TIMEOUT_SECONDS + 30
+_CLEANUP_RPC_TIMEOUT = _CLEANUP_LOCAL_TIMEOUT + 30
 _QUERY_CREDENTIALS = {
     "api-key",
     "api_key",
@@ -47,6 +56,16 @@ _QUERY_CREDENTIALS = {
     "password",
     "token",
 }
+
+
+def _is_cleanup_route(method: str, path: str) -> bool:
+    match = _AGENT_PATH.fullmatch(path)
+    if not match:
+        return False
+    return (method, match["archive"]) in {
+        ("DELETE", None),
+        ("POST", "/archive-and-forget"),
+    }
 
 
 def _locked_state() -> dict[str, Any]:
@@ -173,6 +192,8 @@ class FederationClient:
         # Product snapshots may be large (bounded at 129 MiB). Limit concurrent
         # local response buffering so trusted peers cannot multiply it without bound.
         self.rpc_semaphore = asyncio.Semaphore(2)
+        # A long cleanup wait must not occupy both regular RPC slots.
+        self.cleanup_rpc_lock = asyncio.Lock()
         self.stopping = False
         self.nodes: dict[str, dict[str, Any]] = {}
         self.remote_states: dict[str, dict[str, Any]] = {}
@@ -531,7 +552,8 @@ class FederationClient:
                     "authorization": authorization,
                 },
             )
-            return await asyncio.wait_for(future, timeout=90)
+            timeout = _CLEANUP_RPC_TIMEOUT if _is_cleanup_route(method, path) else 90
+            return await asyncio.wait_for(future, timeout=timeout)
         finally:
             self.pending.pop(request_id, None)
             self.rpc_responses.pop(request_id, None)
@@ -675,6 +697,7 @@ class FederationClient:
             if method not in ALLOWED_METHODS or not isinstance(path, str):
                 raise ValueError("invalid remote API request")
             self._validate_remote_path(path)
+            cleanup_route = _is_cleanup_route(method, path)
             body = base64.b64decode(payload.get("body", ""), validate=True)
             query = payload.get("query", "")
             self._validate_query(query)
@@ -714,10 +737,19 @@ class FederationClient:
                         }
                     ).encode(),
                 }
+            elif cleanup_route and self.cleanup_rpc_lock.locked():
+                response = {
+                    "status": 503,
+                    "content_type": "application/json",
+                    "content_disposition": None,
+                    "_body": b'{"detail":"Another federated forget or archive-and-forget is in progress"}',
+                }
             else:
-                response = await asyncio.to_thread(
-                    self._local_request, method, path, query, body, authorization
-                )
+                slot = self.cleanup_rpc_lock if cleanup_route else nullcontext()
+                async with slot:
+                    response = await asyncio.to_thread(
+                        self._local_request, method, path, query, body, authorization
+                    )
                 if (
                     self._auth_required()
                     and method == "GET"
@@ -794,7 +826,8 @@ class FederationClient:
             handlers.append(urllib.request.HTTPSHandler(context=_local_ssl_context()))
         opener = urllib.request.build_opener(*handlers)
         try:
-            response = opener.open(request, timeout=60)
+            timeout = _CLEANUP_LOCAL_TIMEOUT if _is_cleanup_route(method, path) else 60
+            response = opener.open(request, timeout=timeout)
         except urllib.error.HTTPError as exc:
             response = exc
         content = response.read(MAX_RPC_RESPONSE + 1)

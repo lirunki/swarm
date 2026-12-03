@@ -5,6 +5,8 @@ import pytest
 
 from swarm.federation import RPC_CHUNK, FederatedStream, FederationClient, FederationConfig
 
+AGENT_PATH = "/api/agents/00000000-0000-0000-0000-000000000001"
+
 
 def config(**changes):
     values = {
@@ -97,6 +99,92 @@ def test_rpc_response_is_chunked_and_reassembled_without_relay_frame_growth():
         response = await future
         assert response["status"] == 200
         assert response["_body"] == content
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    "method,path,timeouts",
+    [
+        ("DELETE", AGENT_PATH, (330, 360)),
+        ("POST", AGENT_PATH + "/archive-and-forget", (330, 360)),
+        ("GET", AGENT_PATH, (60, 90)),
+        ("PATCH", AGENT_PATH, (60, 90)),
+        ("DELETE", AGENT_PATH + "/archive-and-forget", (60, 90)),
+        ("POST", AGENT_PATH + "/stop", (60, 90)),
+        ("DELETE", AGENT_PATH + "/archive-and-forget/extra", (60, 90)),
+        ("DELETE", "/api/agents/not-a-uuid", (60, 90)),
+    ],
+)
+def test_only_cleanup_routes_have_longer_rpc_timeouts(monkeypatch, method, path, timeouts):
+    class Response:
+        status = 200
+        headers = {}
+
+        def read(self, size):
+            return b"ok"
+
+        def open(self, request, timeout):
+            assert request.full_url == config().local_api_url + path + "?ordinary=true"
+            assert timeout == timeouts[0]
+            return self
+
+    monkeypatch.setattr("urllib.request.build_opener", lambda *handlers: Response())
+
+    async def wait_for(future, timeout):
+        assert timeout == timeouts[1]
+        return await future
+
+    async def exercise():
+        caller = FederationClient(config(), lambda: {})
+        target = FederationClient(config(node_id="node-b"), lambda: {})
+        caller._route = lambda peer, payload: target._serve_rpc("node-a", payload)
+        target._route = lambda peer, payload: caller._handle_route("node-b", payload)
+        result = await caller.request("node-b", method, path, "ordinary=true", b"")
+        assert result["status"] == 200 and result["_body"] == b"ok"
+        assert not caller.pending
+
+    monkeypatch.setattr("swarm.federation.asyncio.wait_for", wait_for)
+    asyncio.run(exercise())
+
+
+def test_federated_cleanup_does_not_block_regular_rpc_slot(monkeypatch):
+    async def exercise():
+        client = FederationClient(config(), lambda: {})
+        started = asyncio.Event()
+        finish = asyncio.Event()
+        calls = []
+        responses = {}
+
+        async def local_request(fn, method, path, *args):
+            calls.append(path)
+            if path == AGENT_PATH:
+                started.set()
+                await finish.wait()
+            return {"status": 200, "_body": b"ok"}
+
+        async def route(peer, payload):
+            responses[payload["request_id"]] = payload["status"]
+
+        def serve(request_id, method, path):
+            return client._serve_rpc(
+                "node-b", {"request_id": request_id, "method": method, "path": path}
+            )
+
+        monkeypatch.setattr("swarm.federation.asyncio.to_thread", local_request)
+        client._route = route
+        first = asyncio.create_task(serve("first", "DELETE", AGENT_PATH))
+        try:
+            await asyncio.wait_for(started.wait(), 1)
+            await asyncio.wait_for(serve("second", "POST", AGENT_PATH + "/archive-and-forget"), 1)
+            await asyncio.wait_for(serve("status", "GET", "/api/state"), 1)
+            assert responses == {"second": 503, "status": 200}
+            assert calls == [AGENT_PATH, "/api/state"]
+        finally:
+            finish.set()
+            await first
+        await serve("retry", "POST", AGENT_PATH + "/archive-and-forget")
+        assert responses["first"] == responses["retry"] == 200
 
     asyncio.run(exercise())
 

@@ -351,7 +351,7 @@ test('heartbeat advertises graceful shutdown and lifecycle ignores inbox awake s
   const id=randomUUID();h.writeLifecycle('prepare',{id});
   await h.handlers.get('session_start')({type:'session_start',reason:'startup'},h.ctx);await h.flush();
   const heartbeat=JSON.parse(fs.readFileSync(path.join(h.directory,'heartbeat.json'),'utf8'));
-  assert.deepEqual(heartbeat.capabilities,{graceful_shutdown:true});
+  assert.deepEqual(heartbeat.capabilities,{graceful_shutdown:true,cleanup_prompt:true});
   assert.equal(heartbeat.idle,true);
   assert.equal(h.lifecycleAck().id,id);
   assert.equal(h.lifecycleAck().state,'ready');
@@ -454,3 +454,37 @@ test('shutdown_requested acknowledgement from a prior instance is not reinvoked'
   assert.equal(second.calls.filter(call=>call[0]==='shutdown').length,0);
   assert.deepEqual(second.lifecycleAck(),prior);
 });
+
+for (const aborted of [false, true]) {
+  test(`cleanup waits for its own settled turn (aborted=${aborted})`, async t => {
+    const h = createHarness({idle: false});
+    t.after(() => fs.rmSync(h.directory, {recursive: true, force: true}));
+    const emit = (name, data) => h.handlers.get(name)(data, h.ctx);
+    async function tick() { h.timers[0].callback(); await h.flush(); }
+    await emit('session_start', {reason: 'startup'});
+    await h.flush();
+    const heartbeat = JSON.parse(fs.readFileSync(path.join(h.directory, 'heartbeat.json'), 'utf8'));
+    h.writeLifecycle(null, {
+      action: 'cleanup', instance: heartbeat.instance, prompt: 'Clean up operator-owned files.',
+      expires_at: new Date(Date.now() + 30_000).toISOString(),
+    });
+    await tick();
+    assert.equal(h.calls.length, 0, 'does not interrupt other work');
+    h.setIdle(true);
+    await tick();
+    assert.equal(h.lifecycleAck().state, 'cleanup_started');
+    const cleanup = h.calls[0][1];
+    const answer = {role: 'assistant', stopReason: 'stop'};
+    await emit('agent_end', {messages: [answer]});
+    await emit('agent_settled', {aborted: false});
+    await tick();
+    assert.equal(h.calls.length, 1, 'an unrelated run cannot acknowledge cleanup');
+    await emit('agent_end', {messages: [cleanup, answer]});
+    await tick();
+    assert.equal(h.calls.length, 1, 'agent_end alone does not prove settlement');
+    await emit('agent_settled', {aborted});
+    await tick();
+    assert.equal(h.lifecycleAck().state, aborted ? 'cleanup_failed' : 'cleanup_completed');
+    assert.equal(h.calls.filter(call => call[0] === 'shutdown').length, aborted ? 0 : 1);
+  });
+}

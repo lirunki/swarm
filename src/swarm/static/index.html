@@ -32,9 +32,10 @@
   <script defer src="/static/terminal-wheel.js?v=browser-unified-remove-1"></script>
   <script defer src="/static/remote-browser.js?v=browser-unified-remove-1"></script>
   <script defer src="/static/tab-preferences.js?v=browser-unified-remove-1"></script>
-  <script defer src="/static/agent-archives.js?v=browser-unified-remove-1"></script>
-  <script defer src="/static/bulk-agent-archive.js?v=browser-unified-remove-1"></script>
-  <script defer src="/static/app.js?v=browser-unified-remove-1"></script>
+  <script defer src="/static/agent-archives.js?v=tasks-1"></script>
+  <script defer src="/static/bulk-agent-archive.js?v=tasks-1"></script>
+  <script defer src="/static/tasks.js?v=tasks-1"></script>
+  <script defer src="/static/app.js?v=tasks-1"></script>
 </head>
 <body>
   <aside id="auth-required" class="auth-required" role="status" hidden>
@@ -120,6 +121,7 @@
       <p id="notifications-active-swarm" class="hint">Active Swarm: Local Swarm</p>
       <div class="notifications-actions">
         <button id="fleet-control-button" class="fleet-control-button small" type="button" aria-label="Master control" title="Master control for the active Swarm" aria-haspopup="dialog" aria-controls="fleet-restart-dialog">⋯ Master control</button>
+        <button id="tasks-button" class="small" type="button" aria-haspopup="dialog" aria-controls="tasks-dialog">Tasks</button>
         <button id="settings-button" class="settings-button small" type="button" aria-label="Settings" title="Swarm and terminal settings" aria-haspopup="dialog" aria-controls="settings-dialog">⚙ Settings</button>
         <button id="restart-controller" class="restart-controller small" type="button" aria-label="Restart backend" aria-busy="false" title="Restart the active Swarm backend controller">↻ Restart active Swarm</button>
       </div>
@@ -300,10 +302,44 @@
     <footer class="dialog-footer"><button type="button" data-close>Close</button></footer>
   </dialog>
 
+  <dialog id="tasks-dialog" class="wide-dialog" aria-labelledby="tasks-title">
+    <header class="dialog-head"><h2 id="tasks-title">Tasks</h2><button type="button" class="icon-button" data-close aria-label="Close Tasks">×</button></header>
+    <p class="hint">Reusable agent defaults saved on the selected Swarm.</p>
+    <div class="session-toolbar"><input id="task-search" type="search" placeholder="Search Tasks…" aria-label="Search Tasks"><button id="task-add" type="button" class="primary">Add Task</button></div>
+    <div id="task-list" class="session-list" aria-label="Saved Tasks"></div>
+    <p class="form-error" role="alert"></p>
+  </dialog>
+
+  <dialog id="task-editor-dialog" class="wide-dialog" aria-labelledby="task-editor-title">
+    <form id="task-editor-form">
+      <header class="dialog-head"><h2 id="task-editor-title">Task</h2><button type="button" class="icon-button" data-close aria-label="Close Task editor">×</button></header>
+      <label>Name<input name="name" required></label>
+      <p class="hint">Use <code>{paramName}</code> for a required parameter or <code>{paramName:defaultvalue}</code> for one with a default, in any field below.</p>
+      <label>Goal<textarea name="prompt" rows="3"></textarea></label>
+      <label>Working folder<input name="folder" spellcheck="false"></label>
+      <label>Input files <span class="hint">one server path per line</span><textarea name="input_files" rows="2" spellcheck="false"></textarea></label>
+      <label>Agent cleanup prompt<textarea name="cleanup_prompt" rows="3"></textarea></label>
+      <p class="form-error" role="alert"></p>
+      <footer class="dialog-footer"><button id="task-delete" type="button" class="danger">Delete Task</button><button type="button" data-close>Cancel</button><button type="submit" class="primary">Save Task</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="task-parameters-dialog" aria-labelledby="task-parameters-title">
+    <form id="task-parameters-form">
+      <header class="dialog-head"><h2 id="task-parameters-title">Task parameters</h2><button type="button" class="icon-button" data-close aria-label="Close parameters">×</button></header>
+      <div id="task-parameter-fields"></div>
+      <p class="hint">Applying values updates fields that you have not manually overridden.</p>
+      <p class="form-error" role="alert"></p>
+      <footer class="dialog-footer"><button type="button" data-close>Cancel</button><button type="submit" class="primary">Apply parameters</button></footer>
+    </form>
+  </dialog>
+
   <dialog id="create-dialog">
     <form id="create-form">
       <header class="dialog-head"><div><div class="eyebrow">EXPAND THE FLEET</div><h2>New agent</h2></div><button type="button" class="icon-button" data-close aria-label="Close">×</button></header>
       <p class="hint">Launch pi in an existing server-local folder, or create an isolated sibling Git worktree.</p>
+      <label>Task (optional)<span class="picker-row"><select id="create-task" aria-describedby="create-task-status"><option value="">No Task</option></select><button id="create-task-parameters" type="button" disabled aria-haspopup="dialog" aria-controls="task-parameters-dialog">Parameters…</button></span></label>
+      <p id="create-task-status" class="hint" role="status" hidden></p>
       <label>Name<input name="name" required maxlength="120" placeholder="e.g. API engineer"></label>
       <label>Goal<textarea name="goal" required rows="3" placeholder="What does success look like?"></textarea></label>
       <label>Working folder
@@ -316,6 +352,8 @@
         <p class="hint">The selected folder must be a Git worktree. Blank parent keeps the sibling default. Custom parent creates &lt;parent&gt;/&lt;branch&gt; (branch slashes become underscores). Remembers this browser’s last parent per Swarm; the seed folder is never switched.</p>
         <p class="worktree-preview">Destination: <code id="worktree-destination">Choose a folder and branch</code></p>
       </div>
+      <label>Input files <span class="hint">optional · one server path per line, relative to the final working folder or absolute</span><textarea name="input_files" rows="2" spellcheck="false"></textarea></label>
+      <label>Agent cleanup prompt <span class="hint">optional · runs in Pi before an explicit forget, including archive and forget</span><textarea name="cleanup_prompt" rows="3"></textarea></label>
       <label>Model<select name="model"><option value="">Loading Pi models…</option></select></label>
       <p id="model-selection-hint" class="hint picker-hint">Models are read from the Pi configuration available to this server.</p>
       <p class="form-error" role="alert"></p>
@@ -447,6 +485,8 @@
           <p id="tool-output-repair-directory-row" hidden>Result directory: <code id="tool-output-repair-directory"></code></p>
         </div>
       </section>
+      <p id="agent-cleanup-state" class="hint" role="status" hidden></p>
+      <button id="clear-agent-cleanup" type="button" class="small danger" hidden>Clear cleanup prompt…</button>
       <p id="forget-explanation" class="hint forget-explanation">Forget stops any remaining Swarm-owned process and removes the card. Saved session history stays in its current location.</p>
       <p class="form-error" role="alert"></p>
       <footer class="dialog-footer"><button id="forget-agent" type="button" class="danger forget-agent">Forget agent</button><button type="button" data-close>Cancel</button><button id="save-agent" type="submit" class="primary">Save changes</button></footer>

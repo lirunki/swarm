@@ -65,7 +65,7 @@ from .history_archive import (
 from .importers.grok import GrokImportRequest, GrokSessions
 from .messaging import MessageRequest
 from .meta_compact import MetaCompactor, MetaCompactRequest, require_not_busy
-from .models import AgentPatch, CreateAgent, TmuxActionRequest, WakeRequest
+from .models import AgentPatch, CreateAgent, Status, TmuxActionRequest, WakeRequest
 from .orchestration import ChildMessage, ChildStop, Orchestrator, OwnershipError, SpawnRequest
 from .processes import Processes
 from .products import ProductRequest, Products
@@ -75,6 +75,7 @@ from .restarts import RestartAction, RestartRequest, require_not_restarting
 from .sessions import AdoptRequest, Sessions
 from .starred_tabs import StarredTabsConflict, StarredTabsCorrupt, StarredTabsError
 from .store import Store
+from .tasks import MAX_TASK_BODY, TaskNotFound, Tasks
 from .terminal import bridge
 from .tool_inputs import RevertToolInputsRequest, ToolInputCompactor
 from .tool_outputs import ToolOutputRepair
@@ -177,6 +178,7 @@ def create_app(
     allowed_client_ips: list[str] | None = None,
 ) -> FastAPI:
     store = Store(home)
+    tasks = Tasks(store.home)
     access = BrowserAccess(store.home, password_file)
     processes = Processes(store, pi, api_url)
     processes.api_token_file = access.service_file if access.required else None
@@ -590,6 +592,58 @@ def create_app(
         ):
             raise AuthFailure("Operator browser authentication required", 403)
 
+    @app.exception_handler(TaskNotFound)
+    async def task_not_found(_request: Request, exc: TaskNotFound):
+        return JSONResponse({"detail": str(exc)}, status_code=404)
+
+    async def task_body(request: Request) -> dict:
+        raw = bytearray()
+        async for part in request.stream():
+            if len(raw) + len(part) > MAX_TASK_BODY:
+                raise ValueError("Task request is too large")
+            raw.extend(part)
+        try:
+            body = json.loads(raw)
+        except (ValueError, RecursionError):
+            raise ValueError("Task request must be valid JSON") from None
+        if not isinstance(body, dict):
+            raise ValueError("Task request must be an object")
+        return body
+
+    @app.get("/api/tasks")
+    def list_tasks(request: Request, q: str = ""):
+        require_browser_operator(request)
+        return {"tasks": tasks.list(q)}
+
+    @app.post("/api/tasks", status_code=201)
+    async def create_task(request: Request):
+        require_browser_operator(request)
+        body = await task_body(request)
+        return await asyncio.to_thread(tasks.create, body)
+
+    @app.get("/api/tasks/{task_id}")
+    def get_task(task_id: str, request: Request):
+        require_browser_operator(request)
+        return tasks.get(task_id)
+
+    @app.patch("/api/tasks/{task_id}")
+    async def update_task(task_id: str, request: Request):
+        require_browser_operator(request)
+        body = await task_body(request)
+        return await asyncio.to_thread(tasks.update, task_id, body)
+
+    @app.delete("/api/tasks/{task_id}", status_code=204)
+    def delete_task(task_id: str, request: Request):
+        require_browser_operator(request)
+        tasks.delete(task_id)
+        return Response(status_code=204)
+
+    @app.post("/api/tasks/{task_id}/render")
+    async def render_task(task_id: str, request: Request):
+        require_browser_operator(request)
+        body = await task_body(request)
+        return await asyncio.to_thread(tasks.render, task_id, body)
+
     async def guard_legacy_browser_mutation() -> None:
         guard = getattr(app.state.browser_registry, "legacy_mutation_guard", None)
         if guard is not None:
@@ -874,7 +928,8 @@ def create_app(
         methods=["GET", "POST", "PATCH", "DELETE"],
     )
     async def federation_proxy(node_id: str, remote_path: str, request: Request):
-        if remote_path.lstrip("/").startswith("api/browser/"):
+        api_path = remote_path.lstrip("/")
+        if api_path == "api/tasks" or api_path.startswith(("api/browser/", "api/tasks/")):
             require_browser_operator(request)
         if not federation:
             return JSONResponse({"detail": "federation is not configured"}, status_code=404)
@@ -896,7 +951,7 @@ def create_app(
             result = await federation.request(
                 node_id,
                 request.method,
-                "/" + remote_path.lstrip("/"),
+                "/" + api_path,
                 request.url.query,
                 b"".join(chunks),
                 authorization=request.headers.get("x-swarm-authorization", ""),
@@ -937,12 +992,26 @@ def create_app(
         return agent.model_dump(mode="json") | {"alive": False}
 
     @app.patch("/api/agents/{agent_id}")
-    async def patch(agent_id: UUID, request: AgentPatch):
+    async def patch(agent_id: UUID, patch: AgentPatch, request: Request):
+        changes = patch.model_dump(exclude_unset=True)
+        clearing_cleanup = "cleanup_prompt" in changes
+        if clearing_cleanup:
+            require_browser_operator(request)
+
         def update():
             with controller.lock:
-                require_not_busy(store.get(agent_id))
-                require_not_restarting(store.get(agent_id))
-                agent = store.update(agent_id, request.model_dump(exclude_unset=True))
+                current = store.get(agent_id)
+                require_not_busy(current)
+                require_not_restarting(current)
+                if clearing_cleanup and (
+                    current.status == Status.running
+                    or current.spawn_state == "provisioning"
+                    or getattr(current, "stop_pending", False)
+                    or getattr(current, "orchestration_stop", None)
+                    or processes.alive(current)
+                ):
+                    raise RuntimeError("Stop the agent before clearing its cleanup prompt")
+                agent = store.update(agent_id, changes)
                 controller.refresh()
                 return agent.model_dump(mode="json") | {"alive": processes.alive(agent)}
 
@@ -1328,7 +1397,10 @@ def create_app(
         except (OSError, ValueError):
             log.warning("Could not clear forgotten agent's file reference metadata")
         await broadcast()
-        return {"id": str(agent.id), "forgotten": True, "session_file": agent.session_file}
+        result = {"id": str(agent.id), "forgotten": True, "session_file": agent.session_file}
+        if agent.cleanup_prompt:
+            result["cleanup"] = agent.cleanup
+        return result
 
     @app.get("/api/pi/sessions")
     def list_sessions():

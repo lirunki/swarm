@@ -12,8 +12,9 @@ import json
 import logging
 import os
 import shutil
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
+from time import monotonic, sleep
 from typing import TYPE_CHECKING, Literal
 from uuid import UUID, uuid4
 
@@ -32,6 +33,7 @@ MAX_MAILBOX_BYTES = 2 * 1024 * 1024
 MAX_RECEIPTS = 256
 HEARTBEAT_SECONDS = 15
 STALE_DELIVERY_SECONDS = 120
+CLEANUP_TIMEOUT_SECONDS = 300
 FINAL = {"delivered", "deleted"}
 OUTSTANDING = {"pending", "delivering", "executing", "failed", "uncertain"}
 COMMANDS = {"compact", "model", "thinking", "name", "reload"}
@@ -347,6 +349,82 @@ class Messages:
             )
         except (OSError, ValueError, KeyError, TypeError):
             return False
+
+    def cancel_cleanup(self, agent: Agent, cleanup_id: str | None) -> None:
+        path = self.controller.restarts.control_file(agent)
+        if path.exists():
+            value = self.read_json(path, 256 * 1024)
+            if value.get("action") == "cleanup" and value.get("id") == cleanup_id:
+                path.unlink(missing_ok=True)
+
+    def run_cleanup(self, agent: Agent, cleanup_id: str) -> None:
+        """Send one expiring lifecycle request and require turn settlement plus process exit."""
+        epoch = getattr(agent, "control_epoch", None)
+        if not epoch:
+            raise RuntimeError("The Pi process has no Swarm lifecycle bridge")
+        path = self.controller.restarts.control_file(agent)
+        if path.exists():
+            raise RuntimeError("Another lifecycle request still exists")
+        started = now()
+        deadline = monotonic() + CLEANUP_TIMEOUT_SECONDS
+        instance = None
+        binding = {"agent_id": str(agent.id), "epoch": epoch, "session_id": agent.session_id}
+        payload = binding | {
+            "id": cleanup_id,
+            "action": "cleanup",
+            "prompt": agent.cleanup_prompt,
+            "requested_at": started.isoformat(),
+            "expires_at": (started + timedelta(seconds=CLEANUP_TIMEOUT_SECONDS)).isoformat(),
+        }
+        while monotonic() < deadline:
+            alive = self.controller.processes.alive(agent)
+            if instance is not None:
+                try:
+                    ack = self.read_json(path.with_name("lifecycle-ack.json"), 8192)
+                except (OSError, ValueError):
+                    ack = {}
+                if (
+                    ack.get("id") == cleanup_id
+                    and ack.get("instance") == instance
+                    and all(ack.get(key) == value for key, value in binding.items())
+                ):
+                    if ack.get("state") == "cleanup_failed":
+                        raise RuntimeError(
+                            str(ack.get("error") or "Pi did not complete cleanup")[:2000]
+                        )
+                    if ack.get("state") == "cleanup_completed" and not alive:
+                        self.cancel_cleanup(agent, cleanup_id)
+                        return
+            if not alive:
+                raise RuntimeError("Pi exited without confirming a completed cleanup turn")
+            if instance is None:
+                try:
+                    heartbeat = self.read_json(path.with_name("heartbeat.json"), 4096)
+                    age = (now() - datetime.fromisoformat(heartbeat["updated_at"])).total_seconds()
+                    runtime = heartbeat["instance"]
+                    UUID(runtime)
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    heartbeat = {}  # Launch and session initialization may still be in progress.
+                if (
+                    heartbeat.get("protocol") == 1
+                    and heartbeat.get("epoch") == epoch
+                    and heartbeat.get("session_id") == agent.session_id
+                    and -5 <= age <= HEARTBEAT_SECONDS
+                ):
+                    capabilities = heartbeat.get("capabilities")
+                    if (
+                        not isinstance(capabilities, dict)
+                        or capabilities.get("cleanup_prompt") is not True
+                    ):
+                        raise RuntimeError(
+                            "The Pi mailbox does not support cleanup prompts; stop it and retry with an updated bridge"
+                        )
+                    atomic_write(path, json.dumps(payload | {"instance": runtime}) + "\n")
+                    instance = runtime
+            sleep(0.25)
+        raise RuntimeError(
+            "Timed out waiting for Pi cleanup and shutdown; its outcome may be unknown"
+        )
 
     def ingest_requests(self, agent: Agent):
         path = self.control(agent.id) / "requests"

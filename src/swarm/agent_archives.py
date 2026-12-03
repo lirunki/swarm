@@ -97,6 +97,10 @@ class _ArchiveClosing(RuntimeError):
     """A resumable worker stopped for controller shutdown."""
 
 
+class _CleanupRequired(Exception):
+    """Archive preflight passed, but the live session must run its cleanup first."""
+
+
 def _file_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
@@ -994,6 +998,7 @@ class AgentArchives:
             "completed_at",
             "error",
             "archive",
+            "cleanup",
         )
         return {key: job[key] for key in fields if key in job}
 
@@ -1031,10 +1036,32 @@ class AgentArchives:
             "status": "completed",
             "completed_at": receipt.get("completed_at"),
             "archive": dict(record),
+            **({"cleanup": record["cleanup"]} if "cleanup" in record else {}),
         }
 
     def _reserve(
         self, agent_id: str, request: ArchiveRequest, *, submit: bool
+    ) -> tuple[dict[str, Any], bool]:
+        try:
+            return self._reserve_stopped(agent_id, request, submit=submit)
+        except _CleanupRequired:
+            # Cleanup can append to the exact session. Only capture archive source and
+            # record generations after settlement and shutdown, never before.
+            with self.controller.cleanup_forget(agent_id) as agent:
+                return self._reserve_stopped(
+                    agent_id,
+                    request,
+                    submit=submit,
+                    cleanup=agent.cleanup if agent.cleanup_prompt else None,
+                )
+
+    def _reserve_stopped(
+        self,
+        agent_id: str,
+        request: ArchiveRequest,
+        *,
+        submit: bool,
+        cleanup: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], bool]:
         selected_agent = str(UUID(str(agent_id)))
         request_id = str(request.request_id)
@@ -1079,6 +1106,13 @@ class AgentArchives:
                 raise RuntimeError("Stop the agent before archiving it")
             if self._pending_upload is not None and self._pending_upload(selected_agent):
                 raise RuntimeError("Finish or cancel the agent's pending upload before archiving")
+            if agent.cleanup_prompt:
+                if cleanup is None:
+                    raise _CleanupRequired
+                if agent.cleanup != cleanup or cleanup.get("status") != "completed":
+                    raise RuntimeError(
+                        "Archive cleanup was not confirmed; the agent record was kept"
+                    )
             with self.store.lock(agent.id):
                 # Capture only small metadata and source identity while reserving. The
                 # background worker owns all session reads and hashing.
@@ -1108,6 +1142,7 @@ class AgentArchives:
                 "source_size": source_identity["size"],
                 "session_id": agent.session_id,
                 "created_at": created_at,
+                **({"cleanup": cleanup} if cleanup else {}),
             }
             reservation = {
                 "request_id": request_id,
@@ -1402,6 +1437,8 @@ class AgentArchives:
                 or payloads["session.jsonl"] != source_data
             ):
                 raise ArchiveCorrupt("Verified archive does not match the captured source")
+            if "cleanup" in job:
+                summary["cleanup"] = job["cleanup"]
             job.update(summary=dict(summary), phase="archive_verified")
             with self._lock():
                 self._save_job(request_id, job)

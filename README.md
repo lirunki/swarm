@@ -510,6 +510,25 @@ conservatively blocks while any native Pi has an unknown working folder.
   server. Research folders need not be Git repositories. The model selector is populated
   from the configured Pi executable's available model catalog (`pi --list-models`) and
   identifies Pi's configured default without exposing credentials.
+- **Tasks:** Open the notification bell and choose **Tasks** (next to Settings) to
+  add, search, edit, or delete reusable templates on the selected Swarm. Only the
+  Task name is required. In **New agent**, select a Task to prefill the goal,
+  working folder, input file paths, and cleanup prompt. You can override any
+  prefilled field; launching an agent does not change the Task. In any template
+  value except the name, use `{paramName}` for a required parameter or
+  `{paramName:defaultvalue}` for one with a default. Use **Parameters…** to set or
+  override values before launch. Parameter changes leave manually edited fields
+  alone. Input paths go into the first Pi prompt as references, not uploads; use
+  paths relative to the agent's final working folder or absolute paths on the
+  selected Swarm.
+- **Agent cleanup prompt:** Optionally set one when creating an agent, with or
+  without a Task. An explicit **Forget** or **Archive and forget** runs the prompt
+  in the managed Pi session before removal; **Stop** does not run it. A stopped
+  session is resumed for cleanup only, and the archive includes the cleanup turn.
+  Swarm waits for Pi to finish and exit. On failure or timeout, it keeps the agent
+  record. Inspect the session before retrying (the prompt could have had partial
+  effects), or use **Edit → Clear cleanup prompt…** on the stopped agent before
+  forgetting without cleanup.
 - Select **Create a sibling Git worktree from this folder** to use the chosen existing Git
   worktree as source. For source `X` and branch `feature/name`, Swarm creates the branch in
   sibling `X_feature_name` (`/` and `\\` become `_`) using `git worktree add -b`. The

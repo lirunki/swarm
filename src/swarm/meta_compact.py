@@ -50,6 +50,8 @@ def busy(agent: Agent) -> bool:
     archive = getattr(agent, "agent_archive", None)
     if isinstance(archive, dict) and archive.get("status") in {"queued", "running"}:
         return True
+    if (getattr(agent, "cleanup", None) or {}).get("status") == "running":
+        return True
     return any(
         isinstance(job := getattr(agent, key, None), dict) and job.get("status") == "running"
         for key in (
@@ -62,6 +64,8 @@ def busy(agent: Agent) -> bool:
 
 
 def require_not_busy(agent: Agent) -> None:
+    if (getattr(agent, "cleanup", None) or {}).get("status") == "running":
+        raise RuntimeError("Cleanup is running; wait for it to finish before changing this agent")
     if busy(agent):
         raise RuntimeError(
             "Compaction is running; wait for it to finish before changing this agent"

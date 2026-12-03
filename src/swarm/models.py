@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 def now() -> datetime:
@@ -109,6 +109,31 @@ class WakeDelivery(BaseModel):
         return value
 
 
+def validate_cleanup_prompt(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if any((ord(c) < 32 and c not in "\n\r\t") or 127 <= ord(c) <= 159 for c in value):
+        raise ValueError("cleanup_prompt cannot contain control characters")
+    return value.strip() or None
+
+
+def validate_input_files(paths: list[str]) -> list[str]:
+    if any(not path.strip() for path in paths):
+        raise ValueError("input_files paths cannot be blank")
+    if any(
+        ord(c) < 32 or 127 <= ord(c) <= 159 or c in "\u2028\u2029"
+        for path in paths
+        for c in path
+    ):
+        raise ValueError("input_files paths cannot contain control characters or line separators")
+    if sum(len(path.encode("utf-8")) for path in paths) > 16_384:
+        raise ValueError("input_files paths cannot exceed 16 KiB in total")
+    return paths
+
+
+InputFiles = Annotated[list[str], Field(max_length=64), AfterValidator(validate_input_files)]
+
+
 class Agent(BaseModel):
     model_config = ConfigDict(extra="allow")  # future adapters may add metadata
     version: int = 1
@@ -116,6 +141,9 @@ class Agent(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     backend: str = "pi"
     goal: str = Field(min_length=1)
+    input_files: InputFiles = Field(default_factory=list)
+    cleanup_prompt: str | None = Field(default=None, max_length=32000)
+    cleanup: dict[str, str] | None = None  # latest explicit cleanup attempt
     status: Status = Status.idle
     activity: str = ""
     activities: list[Activity] = Field(default_factory=list)
@@ -153,6 +181,10 @@ class CreateAgent(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=120)
     goal: str = Field(min_length=1)
+    input_files: InputFiles = Field(
+        default_factory=list,
+        description="Path references on the selected Swarm; relative paths use the agent's final working folder.",
+    )
     folder: str = Field(min_length=1)
     repository: str = ""
     branch: str = ""
@@ -160,6 +192,9 @@ class CreateAgent(BaseModel):
     automatic_worktree_path: bool = False
     worktree_parent: str = Field(default="", max_length=4096)
     model: str | None = None
+    cleanup_prompt: str | None = Field(default=None, max_length=32000)
+
+    _cleanup_prompt = field_validator("cleanup_prompt")(validate_cleanup_prompt)
 
     @field_validator("worktree_parent")
     @classmethod
@@ -191,6 +226,9 @@ class AgentPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str | None = Field(default=None, min_length=1, max_length=120)
     goal: str | None = Field(default=None, min_length=1)
+    cleanup_prompt: None = Field(
+        default=None, description="Explicit null clears the cleanup prompt on a stopped agent."
+    )
     status: Status | None = None
     activity: str | None = None
     activities: list[Activity] | None = None

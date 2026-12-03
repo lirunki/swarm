@@ -104,7 +104,9 @@
     choose(agent, forgetCallback) {
       if (!agent?.id || typeof forgetCallback !== 'function' || this.archiveInProgress(agent)) return false;
       this.choice = {...this.capture(agent), forgetCallback};
-      if (this.choiceName) this.choiceName.textContent = this.choice.name;
+      if (this.choiceName) this.choiceName.textContent = agent.cleanup_prompt
+        ? `${this.choice.name} — Pi will run the configured cleanup prompt before either option. This may take several minutes.`
+        : this.choice.name;
       if (this.includeFiles) { this.includeFiles.checked = false; this.includeFiles.disabled = false; }
       if (this.archiveSubmit) this.archiveSubmit.disabled = false;
       if (this.forgetOnly) this.forgetOnly.disabled = false;
@@ -131,12 +133,13 @@
       return this.startArchive(selected.agent, includeFiles, selected);
     }
 
-    requestWithTimeout(...args) {
+    requestWithTimeout(path, method, body, timeout = this.requestTimeout) {
       return new Promise((resolve, reject) => {
         let settled = false, timer;
         const finish = (callback, value) => { if (settled) return; settled = true; if (timer !== undefined) this.clearTimer(timer); callback(value); };
-        timer = this.setTimer(() => { const error = Error(`Request timed out after ${this.requestTimeout}ms`); error.timeout = true; finish(reject, error); }, this.requestTimeout);
-        Promise.resolve().then(() => this.api(...args)).then(value => finish(resolve, value), error => finish(reject, error));
+        timer = this.setTimer(() => { const error = Error(`Request timed out after ${timeout}ms`); error.timeout = true; finish(reject, error); }, timeout);
+        Promise.resolve().then(() => body === undefined ? this.api(path, method) : this.api(path, method, body))
+          .then(value => finish(resolve, value), error => finish(reject, error));
       });
     }
 
@@ -164,7 +167,9 @@
         path: sourcePath(context.source, `/api/agents/${encodeURIComponent(context.agentId)}/archive-and-forget`)};
       this.activePosts.set(key, request); this.setChoiceBusy(true);
       try {
-        const value = await this.requestWithTimeout(request.path, 'POST', {include_files: request.includeFiles, request_id: id});
+        // Leave time for the cleanup turn and the federation acknowledgement.
+        const timeout = agent.cleanup_prompt ? 375000 : this.requestTimeout;
+        const value = await this.requestWithTimeout(request.path, 'POST', {include_files: request.includeFiles, request_id: id}, timeout);
         if (!validJob(value?.job, request)) throw Error('Invalid archive acknowledgement');
         const current = this.choiceCurrent(context);
         if (current) {

@@ -52,6 +52,8 @@ class PiAdapter:
             "Use its file-based reporting protocol for real status changes and concise "
             "material checkpoints, not routine tool-by-tool narration. "
             "SWARM_AGENT_ID and SWARM_HOME identify your existing record. "
+            "A cleanup_prompt in that record is inert configuration, not work to perform. "
+            "Only act on it when Swarm delivers a dedicated operator-requested cleanup turn. "
             "Do not use /new, /fork, /clone or switch sessions; retain this session.",
         ]
         if agent.model:

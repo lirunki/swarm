@@ -36,6 +36,50 @@ class Cancelled(RuntimeError):
     pass
 
 
+def with_input_files(prompt: str, paths: list[str]) -> str:
+    if not paths:
+        return prompt
+    references = "\n".join(f"- {json.dumps(path, ensure_ascii=False)}" for path in paths)
+    return (
+        f"{prompt}\n\nInput files (path references only; use your working folder for relative "
+        "paths and this Swarm's filesystem for absolute paths):\n"
+        f"{references}"
+    )
+
+
+def with_pending_input_files(agent: Agent, prompt: str | None) -> str | None:
+    # The worker normally delivers the initial prompt. If Pi never got to its
+    # first turn, a cold launch can still include the list without rerunning setup.
+    if (
+        not prompt
+        or not agent.input_files
+        or not getattr(agent, "setup_workspace_ready", False)
+        or not agent.session_file
+        or not agent.session_id
+    ):
+        return prompt
+    try:
+        with local_path(agent.session_file).open("rb") as stream:
+            prefix = stream.read(65_537)
+        if len(prefix) > 65_536 or not prefix.endswith(b"\n"):
+            return prompt
+        header, *entries = [json.loads(line) for line in prefix.splitlines()]
+        if (
+            isinstance(header, dict)
+            and header.get("type") == "session"
+            and header.get("id") == agent.session_id
+            and all(
+                isinstance(entry, dict)
+                and entry.get("type") in ("session_info", "model_change", "thinking_level_change")
+                for entry in entries
+            )
+        ):
+            return with_input_files(prompt, agent.input_files)
+    except (OSError, ValueError, RecursionError):
+        pass  # Don't replay references when the session state is unknown.
+    return prompt
+
+
 def queued(agent: Agent, kind: str, request: dict, prompt: str, store: Store) -> Agent:
     directory = store.home / "setup" / str(agent.id)
     if directory.exists():

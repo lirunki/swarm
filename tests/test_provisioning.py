@@ -71,9 +71,76 @@ def test_http_returns_durable_queued_card_without_git_or_pi(tmp_path, monkeypatc
         value = response.json()
         assert value["spawn_state"] == "provisioning" and value["creation"]["state"] == "queued"
         assert value["folder"] == str(tmp_path / "repo_feature_subbranch")
+        assert value["input_files"] == []
         assert client.get("/api/state").json()["agents"][0]["id"] == value["id"]
         assert not Path(value["folder"]).exists()
         assert not Path(value["session_file"]).exists()
+
+
+def test_create_input_files_are_references_in_first_worktree_prompt(tmp_path):
+    repo = repository(tmp_path)
+    absolute = tmp_path / 'reference "with spaces".txt'
+    absolute.write_text("private input contents")
+    paths = ["code.txt", str(absolute), "not-created-yet.txt"]
+    app = create_app(tmp_path / "registry", recover=False, allowed_hosts=["testserver"])
+    ctl = app.state.controller
+    ctl.processes = FakeProcesses(ctl.store)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/agents",
+            json={
+                "name": "With inputs",
+                "goal": "Review the changes",
+                "folder": str(repo),
+                "create_worktree": True,
+                "automatic_worktree_path": True,
+                "branch": "review",
+                "input_files": paths,
+            },
+        )
+        assert response.status_code == 201, response.text
+        value = response.json()
+        assert value["input_files"] == paths
+        assert value["goal"] == "Review the changes"
+
+    def check_launch(command, env):
+        assert Path.cwd() == Path(value["folder"])
+        assert Path.cwd() != repo and Path("code.txt").is_file()
+        assert command[-2] == "--"
+        prompt = command[-1]
+        assert "Work toward this goal:\nReview the changes\n\nInput files" in prompt
+        assert "use your working folder for relative paths" in prompt
+        assert "this Swarm's filesystem for absolute paths" in prompt
+        references = [json.loads(line[2:]) for line in prompt.splitlines() if line.startswith("- ")]
+        assert references == paths
+        assert "private input contents" not in prompt
+        assert not Path(absolute.name).exists()
+
+    # Reload the record as a separate worker would; nothing is resolved against
+    # the selected repository or required to exist when queueing.
+    ctl = Controller(Store(ctl.store.home), FakeProcesses())
+    agent = ctl.store.get(value["id"])
+    assert agent.input_files == paths
+    assert run_worker(ctl, agent, check_launch)
+    current = ctl.store.get(agent.id)
+    assert current.goal == "Review the changes" and current.input_files == paths
+
+
+@pytest.mark.parametrize("paths", ["file.txt", [1], [" "], ["new\nline"], ["nul\0path"]])
+def test_create_rejects_invalid_input_files(tmp_path, paths):
+    app = create_app(tmp_path / "registry", recover=False, allowed_hosts=["testserver"])
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/agents",
+            json={
+                "name": "Invalid",
+                "goal": "Work",
+                "folder": str(tmp_path),
+                "input_files": paths,
+            },
+        )
+    assert response.status_code == 422, response.text
+    assert app.state.controller.store.scan() == []
 
 
 def test_http_queues_custom_parent_without_touching_filesystem(tmp_path, monkeypatch):
@@ -621,7 +688,9 @@ def test_stop_between_starting_and_exec_preserves_user_stop(tmp_path):
 
 def test_pi_missing_keeps_valid_workspace_retryable_without_recreating_it(tmp_path):
     ctl = make_controller(tmp_path)
-    agent = ctl.create(CreateAgent(name="Missing Pi", goal="Work", folder=str(tmp_path)))
+    agent = ctl.create(
+        CreateAgent(name="Missing Pi", goal="Work", folder=str(tmp_path), input_files=["in.txt"])
+    )
     cwd = Path.cwd()
     try:
         assert not Worker(ctl.store, str(agent.id), "/definitely/missing/pi").run()
@@ -630,7 +699,25 @@ def test_pi_missing_keeps_valid_workspace_retryable_without_recreating_it(tmp_pa
     current = ctl.store.get(agent.id)
     assert current.spawn_state == "ready" and current.setup_workspace_ready
     assert not current.auto_resume and "pi executable not found" in current.last_error
-    assert Path(current.session_file).is_file()
+    session = Path(current.session_file)
+    assert session.is_file()
+
+    ctl.wake(str(agent.id), message="")
+    assert ctl.processes.launches[-1][1] is None
+    ctl.processes.stop(current)
+
+    ctl.wake(str(agent.id))
+    prompt = ctl.processes.launches[-1][1]
+    assert prompt.startswith("Resume where you were.")
+    assert prompt.endswith('\n- "in.txt"')
+    assert ctl.store.get(agent.id).creation == current.creation  # Did not rerun setup.
+
+    with session.open("a", encoding="utf-8") as stream:
+        entry = {"type": "message", "message": {"role": "user", "content": prompt}}
+        stream.write(json.dumps(entry) + "\n")
+    ctl.processes.stop(current)
+    ctl.wake(str(agent.id))
+    assert "Input files" not in ctl.processes.launches[-1][1]
 
 
 def test_uncommitted_setup_artifacts_cleaned_on_record_write_failure(tmp_path, monkeypatch):

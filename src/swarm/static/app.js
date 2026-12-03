@@ -51,6 +51,7 @@ async function localApi(path, method = 'GET', body) {
 async function api(path, method = 'GET', body) {
   const request = typeof authenticatedFetch === 'function' ? authenticatedFetch : fetch;
   const response = await request(apiPath(path), {method, headers: body ? {'Content-Type': 'application/json'} : {}, body: body ? JSON.stringify(body) : undefined});
+  if (response.status === 204) return null;
   let value; try { value = await response.json(); } catch { throw nonJsonResponseError(response); }
   if (!response.ok) {
     const error = new Error(typeof value.detail === 'string' ? value.detail : JSON.stringify(value.detail || value));
@@ -1086,7 +1087,15 @@ function updateForgetAvailability() {
   const a = agentById(editId);
   const active = a?.alive && a.status === 'running', compacting = compactionBlocked(a);
   const restarting = restartInProgress(a);
-  $('#forget-agent').disabled = forgettingAgent || !a || active || compacting || restarting;
+  const cleanup = a?.cleanup?.status;
+  $('#forget-agent').disabled = forgettingAgent || !a || active || compacting || restarting || cleanup === 'running';
+  const cleanupState = $('#agent-cleanup-state'), clearCleanup = $('#clear-agent-cleanup');
+  cleanupState.textContent = cleanup === 'running' ? 'Pi is running the cleanup prompt before forget.' : cleanup === 'failed'
+    ? `${a.cleanup.error || 'Cleanup failed.'}${a.cleanup_prompt ? ' Inspect the session before retrying or clearing the prompt.' : ' The cleanup prompt has been cleared.'}`
+    : a?.cleanup_prompt ? 'A cleanup prompt is configured for this agent.' : '';
+  cleanupState.hidden = !cleanupState.textContent;
+  clearCleanup.hidden = !a?.cleanup_prompt;
+  clearCleanup.disabled = forgettingAgent || compacting || restarting || cleanup === 'running' || a?.alive || a?.status === 'running' || provisioningAgent(a) || !!a?.stop_pending || !!a?.orchestration_stop;
   $('#forget-explanation').textContent = !a ? 'This agent is no longer registered.' : restarting
     ? 'Forget is disabled while fleet restart is active. Stop remains available on the card.' : compacting
     ? 'Forget is disabled while session compaction is running.'
@@ -1276,7 +1285,8 @@ async function forgetOnlyAgent(a,context) {
   if (!a || forgettingAgent || (context && (context.source!==activeSwarm || context.generation!==stateGeneration))) return;
   if ((a.alive && a.status === 'running') || compactionBlocked(a) || restartInProgress(a)) { updateForgetAvailability(); return; }
   const history = a.session_file ? `Saved session history will be kept at:\n${a.session_file}` : 'Any saved session history will be kept.';
-  if (!confirm(`Forget ${a.name}? This stops any remaining Swarm-owned process and removes the dashboard card.\n\n${history}`)) return;
+  const cleanup = a.cleanup_prompt ? '\n\nSwarm will run the configured cleanup prompt in Pi before removing the card. This may take several minutes.' : '';
+  if (!confirm(`Forget ${a.name}? This stops any remaining Swarm-owned process and removes the dashboard card.${cleanup}\n\n${history}`)) return;
   const form = $('#edit-form'); $('.form-error', form).textContent = '';
   forgettingAgent = true; updateForgetAvailability(); $('[type=submit]', form).disabled = true;
   try {
@@ -1300,6 +1310,22 @@ async function forgetAgent(){
   else await forgetOnlyAgent(agent);
 }
 $('#forget-agent').addEventListener('click', forgetAgent);
+$('#clear-agent-cleanup').addEventListener('click', async event => {
+  const control = event.currentTarget, id = editId, generation = stateGeneration;
+  const agent = agentById(id);
+  if (control.disabled || !agent?.cleanup_prompt || !confirm(`Clear the cleanup prompt for ${agent.name}? Future forget operations will skip it. This does not undo any previous cleanup.`)) return;
+  control.disabled = true;
+  const form = $('#edit-form'); $('.form-error', form).textContent = '';
+  const current = () => generation === stateGeneration && editId === id && $('#edit-dialog').open;
+  try {
+    await api(`/api/agents/${id}`, 'PATCH', {cleanup_prompt: null});
+    if (generation === stateGeneration) { await refresh(); toast('Agent cleanup prompt cleared.'); }
+  } catch (error) {
+    if (current()) $('.form-error', form).textContent = error.message;
+  } finally {
+    if (current()) updateForgetAvailability();
+  }
+});
 $('#repair-tool-outputs').addEventListener('click', () => repairToolOutputs(editId));
 $('#compact-tool-inputs').addEventListener('click', compactToolInputs);
 $('#revert-tool-input-compaction').addEventListener('click', revertToolInputs);
@@ -1423,6 +1449,7 @@ $('#create-form').addEventListener('submit', event => {
   event.preventDefault(); const form = event.currentTarget;
   submit(form, async () => {
     const data = Object.fromEntries(new FormData(form));
+    tasksController.prepareCreate(data);
     data.create_worktree = form.elements.create_worktree.checked;
     data.automatic_worktree_path = data.create_worktree;
     if (!data.model) delete data.model;
@@ -1565,11 +1592,16 @@ const relaySettingsDialog = new SwarmRelaySettings.RelaySettingsDialog({
   },
 });
 for (const el of document.querySelectorAll('[data-close]')) el.addEventListener('click', () => el.closest('dialog').close());
+const tasksController = new SwarmTasks({api, context: () => stateGeneration, showDialog, setFolder: value => {
+  const select = $('#create-form').elements.folder;
+  if (value) addSelectOption(select, value).selected = true; else select.value = '';
+  updateWorktreeCreateFields();
+}});
 const createDialog = () => {
   dashboardControls.closeAddMenus();
   const form = $('#create-form'); form.reset();form.elements.worktree_parent.value=loadWorktreeParentPreference(); loadAgentFolderOptions(); updateWorktreeCreateFields();
   $('#model-selection-hint').textContent = 'Reading models from the server Pi configuration…';
-  showDialog('#create-dialog'); loadModelOptions();
+  showDialog('#create-dialog'); loadModelOptions(); tasksController.openCreate();
 };
 $('#create-button').addEventListener('click', createDialog); $('#empty-create').addEventListener('click', createDialog);
 $('#open-browser-button').addEventListener('click', () => { dashboardControls.closeAddMenus(); agentGroupsController?.clearSelection(); activate('browser'); render(); });

@@ -192,8 +192,11 @@ function mailboxExtension(pi) {
     return request && isUUID(request.id) && isUUID(request.agent_id) && isUUID(request.epoch) &&
       isUUID(request.session_id) && request.agent_id === state.config.agentId &&
       request.epoch === state.config.epoch && request.session_id === state.sessionId &&
-      request.action === "shutdown" && (request.phase === "prepare" || request.phase === "commit") &&
-      typeof request.requested_at === "string" && !Number.isNaN(Date.parse(request.requested_at));
+      typeof request.requested_at === "string" && !Number.isNaN(Date.parse(request.requested_at)) &&
+      ((request.action === "shutdown" && (request.phase === "prepare" || request.phase === "commit")) ||
+       (request.action === "cleanup" && request.instance === state.instance &&
+        typeof request.prompt === "string" && request.prompt.length > 0 &&
+        typeof request.expires_at === "string" && Date.parse(request.expires_at) > Date.now()));
   }
 
   function readLifecycleRequest(state) {
@@ -210,7 +213,8 @@ function mailboxExtension(pi) {
       const ack = readJsonBounded(path.join(state.config.directory, "lifecycle-ack.json"), MAX_RECEIPT_BYTES);
       if (ack && isUUID(ack.id) && ack.agent_id === state.config.agentId &&
           ack.epoch === state.config.epoch && ack.session_id === state.sessionId &&
-          ["waiting_for_idle", "ready", "shutdown_requested", "failed"].includes(ack.state)) return ack;
+          ["waiting_for_idle", "ready", "shutdown_requested", "failed",
+           "cleanup_started", "cleanup_completed", "cleanup_failed"].includes(ack.state)) return ack;
     } catch (_) { /* A missing, partial, or foreign acknowledgement is not authoritative. */ }
     return null;
   }
@@ -354,9 +358,45 @@ function mailboxExtension(pi) {
       updated_at: new Date().toISOString(),
       instance: state.instance,
       protocol: 1,
-      capabilities: { graceful_shutdown: typeof ctx.shutdown === 'function' },
+      capabilities: {
+        graceful_shutdown: typeof ctx.shutdown === 'function',
+        cleanup_prompt: typeof ctx.shutdown === 'function',
+      },
       idle: lifecycleIdle(state, ctx),
     }, false);
+  }
+
+  function pollCleanup(state, request, prior, ctx) {
+    if (prior?.id === request.id && ["cleanup_completed", "cleanup_failed"].includes(prior.state)) return;
+    if (state.cleanup?.id === request.id) {
+      if (!state.cleanup.settled || !lifecycleIdle(state, ctx)) return;
+      if (state.cleanup.aborted || state.cleanup.stopReason !== "stop") {
+        writeLifecycleAck(state, request, "cleanup_failed", "The cleanup turn aborted or did not finish normally");
+        return;
+      }
+      writeLifecycleAck(state, request, "cleanup_completed");
+      try {
+        ctx.shutdown();
+      } catch (error) {
+        writeLifecycleAck(state, request, "cleanup_failed", error);
+      }
+      return;
+    }
+    if (prior?.id === request.id || !lifecycleIdle(state, ctx) || typeof ctx.shutdown !== "function") return;
+    writeLifecycleAck(state, request, "cleanup_started");
+    state.cleanup = { id: request.id, sawMessage: false, settled: false };
+    try {
+      pi.sendMessage({
+        customType: "swarm.cleanup",
+        content: "[Swarm cleanup requested by the operator before forgetting this agent]\n" +
+          "Perform only the cleanup below. Do not remove the Swarm record, session, or control files; " +
+          "Swarm will handle removal after the turn settles. Do not schedule another wake.\n\n" + request.prompt,
+        display: true,
+        details: { cleanup_id: request.id },
+      }, { triggerTurn: true });
+    } catch (error) {
+      writeLifecycleAck(state, request, "cleanup_failed", error);
+    }
   }
 
   function pollLifecycle(state, ctx) {
@@ -365,6 +405,7 @@ function mailboxExtension(pi) {
     if (!request) return;
 
     const prior = readLifecycleAck(state);
+    if (request.action === "cleanup") return pollCleanup(state, request, prior, ctx);
     if (prior && prior.id === request.id && prior.state === "shutdown_requested") return;
     if (state.shutdownJobs.has(request.id)) return;
 
@@ -509,6 +550,7 @@ function mailboxExtension(pi) {
       queuedMessages: new Map(),
       pendingReloads: new Map(),
       shutdownJobs: new Set(),
+      cleanup: null,
     };
     runtime = state;
     state.timer = setInterval(() => {
@@ -524,6 +566,24 @@ function mailboxExtension(pi) {
   pi.on("message_end", (_event, ctx) => {
     // Never await a poll from a lifecycle event it may itself be waiting on.
     if (runtime) void requestPoll(runtime, ctx);
+  });
+
+  pi.on("agent_end", (event) => {
+    const cleanup = runtime?.cleanup;
+    if (!cleanup || cleanup.settled) return;
+    cleanup.sawMessage ||= event.messages.some(message =>
+      message.customType === "swarm.cleanup" && message.details?.cleanup_id === cleanup.id);
+    if (!cleanup.sawMessage) return;
+    const last = event.messages.at(-1);
+    cleanup.stopReason = last?.role === "assistant" ? last.stopReason : undefined;
+  });
+
+  pi.on("agent_settled", (event, ctx) => {
+    const state = runtime;
+    if (!state?.cleanup?.sawMessage || state.cleanup.settled) return;
+    state.cleanup.aborted = event.aborted;
+    state.cleanup.settled = true;
+    void requestLifecyclePoll(state, ctx);
   });
 
   pi.on("session_shutdown", async () => {

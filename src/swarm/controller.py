@@ -7,8 +7,10 @@ import logging
 import subprocess
 import threading
 from collections.abc import Callable, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from .adapters import resume_prompt, session_header
 from .agent_limits import (
@@ -74,7 +76,7 @@ class Controller:
 
     def create(self, request: CreateAgent) -> Agent:
         # No Git subprocess or Pi launch runs on the request path. Persist intent first.
-        from .provisioning import MAX_QUEUED_SETUPS, is_setup, queued, save_queued
+        from .provisioning import MAX_QUEUED_SETUPS, is_setup, queued, save_queued, with_input_files
 
         with self.lock:
             if sum(is_setup(a) for a in self.store.scan()) >= MAX_QUEUED_SETUPS:
@@ -89,6 +91,8 @@ class Controller:
             agent = Agent(
                 name=request.name,
                 goal=request.goal,
+                input_files=request.input_files,
+                cleanup_prompt=request.cleanup_prompt,
                 folder=str(folder),
                 repository=str(
                     selected if request.automatic_worktree_path else local_path(request.repository)
@@ -109,7 +113,10 @@ class Controller:
                     "repository": str(local_path(request.repository)) if request.repository else "",
                     "worktree_parent": str(worktree_parent) if worktree_parent else "",
                 },
-                f"Read the swarm skill and your Swarm record. Work toward this goal:\n{agent.goal}",
+                with_input_files(
+                    f"Read the swarm skill and your Swarm record. Work toward this goal:\n{agent.goal}",
+                    agent.input_files,
+                ),
                 self.store,
             )
             save_queued(self.store, agent)
@@ -188,6 +195,7 @@ class Controller:
         restart_identity: dict | None = None,
     ) -> bool:
         try:
+            from .provisioning import with_pending_input_files
             from .sessions import Sessions
 
             if agent.parent_id:
@@ -214,7 +222,7 @@ class Controller:
                     raise ValueError("Captured process identity is required for restart")
                 pid = self.processes.launch_restart(agent, restart_identity)
             else:
-                pid = self.processes.launch(agent, prompt)
+                pid = self.processes.launch(agent, with_pending_input_files(agent, prompt))
             self.store.update(agent.id, {"pid": pid, "last_error": None})
             return True
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -228,7 +236,13 @@ class Controller:
             self.restarts.recover()
             agents, record_errors = self.store.scan_with_errors()
             for agent in agents:
-                if f"{agent.id}.md" not in record_errors and agent.parent_id:
+                if f"{agent.id}.md" in record_errors:
+                    continue
+                if (agent.cleanup or {}).get("status") == "running":
+                    # No completion can authorize removal after a server interruption.
+                    self._fail_cleanup(agent, "Cleanup was interrupted; its outcome is unknown")
+                    continue
+                if agent.parent_id:
                     from .orchestration import reconcile_child_branch
 
                     agent = reconcile_child_branch(self, agent)
@@ -387,7 +401,127 @@ class Controller:
             self.refresh()
             return agent
 
+    def _fail_cleanup(self, agent: Agent, error: str) -> None:
+        cleanup = agent.cleanup or {}
+        try:
+            self.messages.cancel_cleanup(agent, cleanup.get("id"))
+        except (OSError, ValueError):
+            log.warning("Could not remove cleanup request for %s", agent.id, exc_info=True)
+        detail = f"{error}. The agent record was kept."[:4096]
+        self.store.update(
+            agent.id,
+            {
+                "cleanup": cleanup | {"status": "failed", "error": detail},
+                "last_error": detail,
+                "auto_resume": False,
+                "wake_at": None,
+            },
+        )
+
+    @contextmanager
+    def cleanup_forget(self, agent_id: str):
+        """Run only for explicit forget, then hand the stopped agent to the remover under lock."""
+        with self.lock:
+            agent = self.store.get(agent_id)
+            if not agent.cleanup_prompt:
+                yield agent
+                return
+            require_not_busy(agent)
+            require_not_restarting(agent)
+            alive = self.processes.alive(agent)
+            if alive and agent.status == Status.running:
+                raise RuntimeError("Agent is actively running. Stop it before forgetting it.")
+            if (
+                not agent.managed
+                or agent.backend != "pi"
+                or agent.spawn_state not in {None, "ready"}
+                or getattr(agent, "stop_pending", False)
+                or getattr(agent, "orchestration_stop", None)
+                or not agent.session_id
+                or session_header(agent.session_file) != agent.session_id
+            ):
+                raise RuntimeError(
+                    "Cleanup requires a ready managed Pi session; the agent record was kept"
+                )
+            if agent.parent_id:
+                from .orchestration import verify_workspace
+
+                verify_workspace(agent)
+            cleanup = {"id": str(uuid4()), "status": "running"}
+            agent = self.store.update(
+                agent.id,
+                {
+                    "cleanup": cleanup,
+                    "auto_resume": False,
+                    "wake_at": None,
+                    "last_error": None,
+                },
+            )
+            try:
+                if not alive:
+                    self.processes.launch(agent, None)
+                    agent = self.store.get(agent.id)  # launch installs a new control epoch
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                self._fail_cleanup(agent, f"Could not start cleanup: {exc}")
+                raise RuntimeError("Could not start cleanup; the agent record was kept") from exc
+        try:
+            self.messages.run_cleanup(agent, cleanup["id"])
+            with self.lock:
+                current = self.store.get(agent.id)
+                if (
+                    current.cleanup != cleanup
+                    or current.session_file != agent.session_file
+                    or current.session_id != agent.session_id
+                    or current.cleanup_prompt != agent.cleanup_prompt
+                    or session_header(current.session_file) != current.session_id
+                    or getattr(current, "control_epoch", None)
+                    != getattr(agent, "control_epoch", None)
+                    or self.processes.alive(current)
+                ):
+                    raise RuntimeError("Agent changed during cleanup")
+                agent = self.store.update(
+                    agent.id,
+                    {
+                        "cleanup": cleanup | {"status": "completed"},
+                        "status": current.status
+                        if current.status != Status.running
+                        else Status.idle,
+                        "auto_resume": False,
+                        "wake_at": None,
+                        "pid": None,
+                    },
+                )
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            with self.lock:
+                current = self.store.get(agent.id)
+                if current.cleanup == cleanup:
+                    self._fail_cleanup(current, str(exc))
+                    self.refresh()
+            raise RuntimeError(f"Cleanup failed: {exc}. The agent record was kept.") from exc
+        with self.lock:
+            if self.store.get(agent.id) != agent:
+                raise RuntimeError("Agent changed after cleanup; the agent record was kept")
+            yield agent
+
     def forget(
+        self,
+        agent_id: str,
+        *,
+        _archive_owner: Mapping[str, Any] | None = None,
+        _expected_record_sha: str | None = None,
+        _archive_check: Callable[[Agent], None] | None = None,
+    ) -> Agent:
+        if _archive_owner is not None or _expected_record_sha is not None:
+            return self._forget(
+                agent_id,
+                _archive_owner=_archive_owner,
+                _expected_record_sha=_expected_record_sha,
+                _archive_check=_archive_check,
+            )
+        with self.cleanup_forget(agent_id):
+            return self._forget(agent_id)
+
+    def _forget(
         self,
         agent_id: str,
         *,
@@ -450,7 +584,10 @@ class Controller:
                     raise RuntimeError("Could not stop the agent; its dashboard record was kept.")
             # Never terminate a PID from a record; externally observed processes are not owned.
             removed = self.store.remove(agent.id)
-            self.messages.forget(agent.id)
+            try:
+                self.messages.forget(agent.id)
+            except (OSError, ValueError):
+                log.warning("Could not clear forgotten agent mailbox %s", agent.id, exc_info=True)
             self.refresh()
             return removed
 
