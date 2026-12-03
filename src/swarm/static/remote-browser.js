@@ -850,22 +850,19 @@
       if (name === null) return false; const clean = String(name).trim(); if (!clean || clean === item.name) return false;
       return this.mutate('rename', {id: item.id, name: clean});
     }
-    async stop(id) {
+    async stop(id) { return this.remove(id); }
+    async remove(id, force = false) {
       const item = this.registry?.browsers.find(browser => browser.id === id);
-      if (!item || item.kind !== 'managed' || !item.running || !item.can_stop || this.saving) return false;
-      const fields = {id: item.id};
-      if (!this.confirm(`Stop managed browser “${item.name}”? Its tabs will close; its profile is retained.`)) return false;
-      return this.mutate('stop', fields);
-    }
-    async remove(id) {
-      const item = this.registry?.browsers.find(browser => browser.id === id);
-      if (!item || item.kind === 'managed' && (item.running || item.state === 'busy') || this.saving) return false;
-      const fields = {id: item.id};
-      if (!this.confirm(`Remove browser entry “${item.name}”?`)) return false;
-      return this.mutate('remove', fields);
+      if (!item || force && item.kind !== 'managed' || this.loading || this.saving || this.uncertain) return false;
+      const fields = {id: item.id, ...(force ? {force: true} : {})};
+      const message = force ? `Force remove managed browser “${item.name}”? Only the verified browser process will be forcibly terminated, then the entry unregistered. Unsaved work will be lost. The browser profile is preserved.` :
+        item.kind === 'managed' ? `Remove managed browser “${item.name}”? This will close the browser, then unregister its entry. Unsaved work may be lost. The browser profile is preserved.` :
+          `Remove external browser entry “${item.name}”? This will only unregister the entry; the external browser will not be closed.`;
+      if (!this.confirm(message)) return false;
+      return this.mutate('remove', fields, item.kind);
     }
 
-    async mutate(action, fields) {
+    async mutate(action, fields, expectedKind = this.registry?.browsers.find(item => item.id === fields.id)?.kind) {
       this.setContext();
       if (this.loading || this.saving || this.uncertain || !this.registry) return false;
       const source = this.source, generation = this.generation, operation = ++this.operation;
@@ -880,8 +877,7 @@
         }
         this.apply(fresh);
         const current = snapshot.id ? fresh.browsers.find(item => item.id === snapshot.id) : null;
-        const staleLifecycle = action === 'stop' && (!current || current.kind !== 'managed' || !current.running || !current.can_stop) ||
-          action === 'remove' && (!current || current.kind === 'managed' && (current.running || current.state === 'busy')) ||
+        const staleLifecycle = action === 'remove' && (!current || current.kind !== expectedKind || snapshot.force && current.kind !== 'managed') ||
           action === 'rename' && !current;
         if (staleLifecycle) { this.error = 'Browser state changed. Review the refreshed list and try again.'; return false; }
         const body = {revision: knownRevision, request_id, ...snapshot};
@@ -924,9 +920,9 @@
         if (label) { label.textContent = `${item.name} — ${item.kind === 'external' ? `external port ${cdpAddress(item.host, item.port)}` : 'managed'} — ${item.running ? 'running' : item.state || 'stopped'}`; row.appendChild?.(label); }
         const busy = this.loading || this.saving || this.uncertain;
         const rename = this.makeButton(doc, 'Rename', () => void this.rename(item.id), busy);
-        const stop = this.makeButton(doc, 'Stop', () => void this.stop(item.id), busy || item.kind !== 'managed' || !item.running || !item.can_stop, true);
-        const remove = this.makeButton(doc, 'Remove', () => void this.remove(item.id), busy || item.kind === 'managed' && (item.running || item.state === 'busy'), true);
-        for (const button of [rename, stop, remove]) if (button) row.appendChild?.(button);
+        const remove = this.makeButton(doc, 'Remove', () => void this.remove(item.id), busy, true);
+        const forceRemove = item.kind === 'managed' ? this.makeButton(doc, 'Force remove…', () => void this.remove(item.id, true), busy, true) : null;
+        for (const button of [rename, remove, forceRemove]) if (button) row.appendChild?.(button);
         rows.push(row);
       }
       if (host.replaceChildren) host.replaceChildren(...rows);

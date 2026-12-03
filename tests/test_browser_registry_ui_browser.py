@@ -15,7 +15,7 @@ from test_dashboard_browser import no_auth_mock
 from test_dashboard_browser import static_url as _dashboard_static_url  # noqa: F401
 from test_settings_layout_browser import launch_chromium
 
-from swarm.browser_registry import BrowserRegistry, BrowserRegistryConflict
+from swarm.browser_registry import BrowserRegistry
 
 playwright = pytest.importorskip("playwright.sync_api")
 
@@ -74,7 +74,9 @@ def dashboard_state():
     }
 
 
-def managed(identifier, name, *, headless=True, executable="/opt/chromium", running=True, state=None):
+def managed(
+    identifier, name, *, headless=True, executable="/opt/chromium", running=True, state=None
+):
     return {
         "id": identifier,
         "name": name,
@@ -128,6 +130,7 @@ class RegistryAPI:
         self.requests = []
         self.instance_requests = []
         self.mutations = []
+        self.uncertain_removals = set()
         self.next_ids = iter(
             [
                 "44444444-4444-4444-8444-444444444444",
@@ -169,8 +172,7 @@ class RegistryAPI:
             request
             for request in self.requests
             if request[0] == "POST"
-            and request[1].rsplit("/", 1)[-1]
-            in {"launch", "add", "rename", "stop", "remove"}
+            and request[1].rsplit("/", 1)[-1] in {"launch", "add", "rename", "stop", "remove"}
         ]
 
     def projection(self, owner):
@@ -185,6 +187,9 @@ class RegistryAPI:
             "stop": {"revision", "request_id", "id"},
             "remove": {"revision", "request_id", "id"},
         }[action]
+        if action == "remove" and "force" in body:
+            expected = expected | {"force"}
+            assert body["force"] is True
         assert set(body) == expected
         assert body["revision"] == registry["revision"]
         assert UUID_PATTERN.fullmatch(body["request_id"])
@@ -211,9 +216,10 @@ class RegistryAPI:
                 assert item["kind"] == "managed" and item["running"] and item["can_stop"]
                 item.update(running=False, state="stopped")
             else:
-                assert item["kind"] == "external" or (
-                    not item["running"] and item["state"] in {"stopped", "error"}
-                )
+                if body.get("force"):
+                    assert item["kind"] == "managed"
+                if item["kind"] == "managed":
+                    item.update(running=False, state="stopped")
                 registry["browsers"].remove(item)
         registry["revision"] += 1
         response = self.projection(owner) | {"operation": {"browser_id": browser_id}}
@@ -285,9 +291,23 @@ class RegistryAPI:
             }
         elif re.fullmatch(r"/api/browser/instances/(launch|add|rename|stop|remove)", endpoint):
             action = endpoint.rsplit("/", 1)[-1]
-            value = self.mutate(owner, action, body)
+            if (
+                action == "remove"
+                and (owner, body["id"]) in self.uncertain_removals
+                and not body.get("force")
+            ):
+                status, value = (
+                    409,
+                    {
+                        "detail": "Browser removal outcome uncertain",
+                        "uncertain": True,
+                        "request_id": body["request_id"],
+                    },
+                )
+            else:
+                value = self.mutate(owner, action, body)
         elif match := re.fullmatch(
-            r"/api/browser/instances/([0-9a-f-]{36})/(tabs|select|screenshot|click|drag|text|key|copy|new|close|back|forward|reload)",
+            r"/api/browser/instances/([0-9a-f-]{36})/(tabs|select|screenshot|resize|click|drag|text|key|copy|new|close|back|forward|reload)",
             endpoint,
         ):
             browser_id, action = match.groups()
@@ -360,15 +380,11 @@ def open_browser(page):
 
 def select_owner(page, owner):
     page.locator("#swarm-selector").select_option(owner)
-    page.wait_for_function(
-        "owner => activeSwarm === owner && state.home === '/fixture'", arg=owner
-    )
+    page.wait_for_function("owner => activeSwarm === owner && state.home === '/fixture'", arg=owner)
 
 
 def row(section, text):
-    return section.locator("#browser-management-list .browser-management-row").filter(
-        has_text=text
-    )
+    return section.locator("#browser-management-list .browser-management-row").filter(has_text=text)
 
 
 @pytest.mark.parametrize("width", [390, 1280])
@@ -390,9 +406,12 @@ def test_settings_manages_multiple_named_instances_without_legacy_enable_or_pane
         ]
         assert page.locator("#browser-enabled").count() == 0
         assert page.locator("#browser-launch").count() == 0
-        assert page.locator("#browser-panel").get_by_role(
-            "button", name=re.compile("Launch|Stop", re.I)
-        ).count() == 0
+        assert (
+            page.locator("#browser-panel")
+            .get_by_role("button", name=re.compile("Launch|Stop", re.I))
+            .count()
+            == 0
+        )
 
         section.locator("#browser-instance-name").fill("Profile One")
         section.locator("#browser-executable-select").select_option("__custom__")
@@ -423,7 +442,10 @@ def test_settings_manages_multiple_named_instances_without_legacy_enable_or_pane
         assert len([r for r in api.lifecycle_posts if r[1].endswith("/launch")]) == launches_before
         add = [request[3] for request in api.lifecycle_posts if request[1].endswith("/add")][-1]
         assert add["name"] == "Local DevTools" and add["port"] == 9333
-        assert attached.get_by_role("button", name="Stop", exact=True).is_disabled()
+        playwright.expect(section.get_by_role("button", name="Stop", exact=True)).to_have_count(0)
+        playwright.expect(
+            attached.get_by_role("button", name="Force remove…", exact=True)
+        ).to_have_count(0)
 
         page.once("dialog", lambda prompt: prompt.accept("Renamed external"))
         attached.get_by_role("button", name="Rename", exact=True).click()
@@ -434,16 +456,15 @@ def test_settings_manages_multiple_named_instances_without_legacy_enable_or_pane
         playwright.expect(row(section, "Renamed external")).to_have_count(0)
 
         local_a = row(section, "Local A")
-        assert local_a.get_by_role("button", name="Remove", exact=True).is_disabled()
-        page.once("dialog", lambda prompt: prompt.accept())
-        local_a.get_by_role("button", name="Stop", exact=True).click()
-        playwright.expect(row(section, "Local A")).to_contain_text("stopped")
-        local_a = row(section, "Local A")
-        assert local_a.get_by_role("button", name="Stop", exact=True).is_disabled()
+        playwright.expect(local_a.get_by_role("button", name="Remove", exact=True)).to_be_enabled()
+        playwright.expect(
+            local_a.get_by_role("button", name="Force remove…", exact=True)
+        ).to_be_enabled()
         page.once("dialog", lambda prompt: prompt.accept())
         local_a.get_by_role("button", name="Remove", exact=True).click()
         playwright.expect(row(section, "Local A")).to_have_count(0)
 
+        assert not api.matching("/api/browser/instances/stop", method="POST")
         assert all(
             response["revision"] == body["revision"] + 1
             and response["operation"]["browser_id"]
@@ -452,6 +473,116 @@ def test_settings_manages_multiple_named_instances_without_legacy_enable_or_pane
         )
         assert dialog.evaluate("node => node.scrollWidth <= node.clientWidth")
         assert page.evaluate("document.body.scrollWidth <= innerWidth")
+        assert not errors
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("owner", ["local", PEER])
+def test_pending_remove_uncertainty_requires_refresh_before_force(
+    static_url, chromium_browser, owner
+):
+    api = RegistryAPI()
+    pending = api.registries[owner]["browsers"][0]
+    pending.update(name="Pending launch", state="pending", running=False, can_stop=False)
+    api.uncertain_removals.add((owner, A))
+    context, page, errors = open_page(chromium_browser, static_url, api)
+    try:
+        if owner != "local":
+            select_owner(page, owner)
+        _dialog, section = open_settings(page)
+        pending_row = row(section, "Pending launch")
+        playwright.expect(pending_row).to_contain_text("pending")
+        playwright.expect(pending_row.get_by_role("button", name="Stop", exact=True)).to_have_count(
+            0
+        )
+        remove = pending_row.get_by_role("button", name="Remove", exact=True)
+        force = pending_row.get_by_role("button", name="Force remove…", exact=True)
+        playwright.expect(remove).to_be_enabled()
+        playwright.expect(force).to_be_enabled()
+        confirmations = []
+
+        def accept(prompt):
+            confirmations.append(prompt.message)
+            prompt.accept()
+
+        page.once("dialog", accept)
+        remove.click()
+        playwright.expect(section.locator("#browser-settings-status")).to_contain_text(
+            "Outcome uncertain"
+        )
+        assert len(api.lifecycle_posts) == 1
+        normal = api.lifecycle_posts[0]
+        assert normal[1:3] == ("/api/browser/instances/remove", owner)
+        assert normal[3]["id"] == A and "force" not in normal[3]
+        playwright.expect(remove).to_be_disabled()
+        playwright.expect(force).to_be_disabled()
+        playwright.expect(section.locator("#browser-settings-launch")).to_be_disabled()
+        assert not api.mutations
+
+        section.locator("#browser-management-refresh").click()
+        playwright.expect(force).to_be_enabled()
+        page.once("dialog", accept)
+        force.click()
+        playwright.expect(pending_row).to_have_count(0)
+        assert len(api.lifecycle_posts) == 2
+        forced = api.lifecycle_posts[-1]
+        assert forced[1:3] == ("/api/browser/instances/remove", owner)
+        assert forced[3]["id"] == A and forced[3]["force"] is True
+        assert forced[3]["request_id"] != normal[3]["request_id"]
+        assert api.mutations[-1][:2] == (owner, "remove")
+        assert "close the browser" in confirmations[0]
+        assert "forcibly terminated" in confirmations[1]
+        assert "Unsaved work will be lost" in confirmations[1]
+        assert "profile is preserved" in confirmations[1]
+        if owner == PEER:
+            assert any(item["id"] == A for item in api.registries["local"]["browsers"])
+        assert not errors
+    finally:
+        context.close()
+
+
+def test_force_remove_cancel_then_accept_targets_owner_and_id(static_url, chromium_browser):
+    api = RegistryAPI()
+    context, page, errors = open_page(chromium_browser, static_url, api)
+    try:
+        select_owner(page, PEER)
+        _dialog, section = open_settings(page)
+        target = row(section, "Peer B")
+        force = target.get_by_role("button", name="Force remove…", exact=True)
+        playwright.expect(force).to_be_enabled()
+        playwright.expect(
+            row(section, "external port").get_by_role("button", name="Force remove…", exact=True)
+        ).to_have_count(0)
+        confirmations = []
+
+        def cancel(prompt):
+            confirmations.append(prompt.message)
+            prompt.dismiss()
+
+        def accept(prompt):
+            confirmations.append(prompt.message)
+            prompt.accept()
+
+        page.once("dialog", cancel)
+        force.click()
+        playwright.expect(target).to_have_count(1)
+        assert not api.lifecycle_posts
+        page.once("dialog", accept)
+        force.click()
+        playwright.expect(target).to_have_count(0)
+        assert len(api.lifecycle_posts) == 1
+        post = api.lifecycle_posts[0]
+        assert post[1:3] == ("/api/browser/instances/remove", PEER)
+        assert post[3]["id"] == B and post[3]["force"] is True
+        assert "/api/federation/peer%2Fbrowser/proxy/" in post[4]
+        assert confirmations[0] == confirmations[1]
+        assert "Peer B" in confirmations[0]
+        assert "verified browser process" in confirmations[0]
+        assert "forcibly terminated" in confirmations[0]
+        assert "Unsaved work will be lost" in confirmations[0]
+        assert "profile is preserved" in confirmations[0]
+        assert any(item["id"] == B for item in api.registries["local"]["browsers"])
         assert not errors
     finally:
         context.close()
@@ -477,7 +608,7 @@ def test_managed_error_instance_can_be_removed(static_url, chromium_browser):
         context.close()
 
 
-def test_viewer_connects_explicitly_routes_by_owner_and_instance_and_settings_stop_disconnects(
+def test_viewer_connects_explicitly_routes_by_owner_and_instance_and_settings_remove_disconnects(
     static_url, chromium_browser
 ):
     api = RegistryAPI()
@@ -491,7 +622,9 @@ def test_viewer_connects_explicitly_routes_by_owner_and_instance_and_settings_st
 
         page.locator("#browser-connect").click()
         playwright.expect(page.locator("#browser-connect")).to_have_text("Disconnect")
-        page.wait_for_function("() => document.querySelector('#browser-screen').src.startsWith('blob:')")
+        page.wait_for_function(
+            "() => document.querySelector('#browser-screen').src.startsWith('blob:')"
+        )
         assert ("local", A, "tabs") in [item[:3] for item in api.instance_requests]
 
         select.select_option(B)
@@ -502,7 +635,9 @@ def test_viewer_connects_explicitly_routes_by_owner_and_instance_and_settings_st
         assert len([item for item in api.instance_requests if item[1] == B]) == before_b
 
         page.locator("#browser-connect").click()
-        page.wait_for_function("() => document.querySelector('#browser-screen').src.startsWith('blob:')")
+        page.wait_for_function(
+            "() => document.querySelector('#browser-screen').src.startsWith('blob:')"
+        )
         box = page.locator("#browser-screen").bounding_box()
         assert box
         page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
@@ -517,17 +652,20 @@ def test_viewer_connects_explicitly_routes_by_owner_and_instance_and_settings_st
         stops = len([request for request in api.lifecycle_posts if request[1].endswith("/stop")])
         page.locator("#browser-connect").click()
         playwright.expect(page.locator("#browser-connect")).to_have_text("Connect")
-        assert len([request for request in api.lifecycle_posts if request[1].endswith("/stop")]) == stops
+        assert (
+            len([request for request in api.lifecycle_posts if request[1].endswith("/stop")])
+            == stops
+        )
         page.locator("#browser-connect").click()
         playwright.expect(page.locator("#browser-connect")).to_have_text("Disconnect")
 
         dialog, section = open_settings(page)
         playwright.expect(row(section, "Local A")).to_contain_text("running")
         page.once("dialog", lambda prompt: prompt.accept())
-        row(section, "Local B").get_by_role("button", name="Stop", exact=True).click()
+        row(section, "Local B").get_by_role("button", name="Remove", exact=True).click()
         playwright.expect(page.locator("#browser-connect")).to_have_text("Connect")
         playwright.expect(page.locator("#browser-screen")).to_be_hidden()
-        playwright.expect(row(section, "Local B")).to_contain_text("stopped")
+        playwright.expect(row(section, "Local B")).to_have_count(0)
         playwright.expect(row(section, "Local A")).to_contain_text("running")
         assert next(item for item in api.registries["local"]["browsers"] if item["id"] == A)[
             "running"
@@ -537,10 +675,15 @@ def test_viewer_connects_explicitly_routes_by_owner_and_instance_and_settings_st
         select.select_option(A)
         page.locator("#browser-connect").click()
         playwright.expect(page.locator("#browser-connect")).to_have_text("Disconnect")
-        stop_count = len([request for request in api.lifecycle_posts if request[1].endswith("/stop")])
+        stop_count = len(
+            [request for request in api.lifecycle_posts if request[1].endswith("/stop")]
+        )
         page.locator("#browser-tab-close").click()
         playwright.expect(page.locator("#browser-panel")).to_be_hidden()
-        assert len([request for request in api.lifecycle_posts if request[1].endswith("/stop")]) == stop_count
+        assert (
+            len([request for request in api.lifecycle_posts if request[1].endswith("/stop")])
+            == stop_count
+        )
 
         page.reload()
         playwright.expect(page.locator("#agent-count")).to_have_text("0")
@@ -586,7 +729,9 @@ def test_owner_guards_stale_results_duplicate_ids_and_literal_names(static_url, 
 
         page.locator("#browser-instance-select").select_option(A)
         page.locator("#browser-connect").click()
-        page.wait_for_function("() => document.querySelector('#browser-screen').src.startsWith('blob:')")
+        page.wait_for_function(
+            "() => document.querySelector('#browser-screen').src.startsWith('blob:')"
+        )
         routed = [item for item in api.instance_requests if item[0] == PEER and item[1] == A]
         assert {item[2] for item in routed} >= {"tabs", "select", "screenshot"}
         assert not [item for item in api.instance_requests if item[0] == "local" and item[1] == A]
@@ -649,7 +794,7 @@ def registry_operation(revision, **fields):
     return {"revision": revision, "request_id": str(uuid4()), **fields}
 
 
-def test_backend_managed_stop_then_remove_retains_profile_and_close_only_detaches(tmp_path):
+def test_backend_managed_remove_retains_profile_and_close_only_detaches(tmp_path):
     launcher = ProfileLauncher()
     registry = BrowserRegistry(
         tmp_path / "home",
@@ -664,16 +809,13 @@ def test_backend_managed_stop_then_remove_retains_profile_and_close_only_detache
     profile = registry.instances / UUID(browser_id).hex / "remote-browser" / "profile"
     assert profile.is_dir() and launcher.profiles == [profile]
 
-    with pytest.raises(BrowserRegistryConflict, match="Stop"):
-        registry.remove(registry_operation(1, id=browser_id))
-    stopped = registry.stop(registry_operation(1, id=browser_id))
-    assert stopped["revision"] == 2 and len(launcher.stops) == 1
-    removed = registry.remove(registry_operation(2, id=browser_id))
-    assert removed["revision"] == 3 and removed["browsers"] == []
+    removed = registry.remove(registry_operation(1, id=browser_id))
+    assert removed["revision"] == 2 and removed["browsers"] == []
+    assert len(launcher.stops) == 1
     assert profile.is_dir(), "removing registry metadata must retain the managed profile"
 
     second = registry.launch(
-        registry_operation(3, name="Detached", executable=None, headless=False)
+        registry_operation(2, name="Detached", executable=None, headless=False)
     )
     second_id = second["operation"]["browser_id"]
     running_before = copy.deepcopy(launcher.identities)

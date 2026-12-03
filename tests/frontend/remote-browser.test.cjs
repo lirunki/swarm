@@ -447,16 +447,90 @@ test('explicit IPv4 and IPv6 addresses post canonical host through the owner pro
   assert.match(t.elements['#browser-settings-status'].textContent, /port, IPv4:port, or \[IPv6\]:port/);
 });
 
-test('external stop does nothing; external remove is safe; running managed remove is disabled', async () => {
+test('rows unify Remove for all lifecycle states, with managed-only Force remove and no Stop', async () => {
+  for (const state of ['running', 'busy', 'pending', 'uncertain', 'stopped']) {
+    const confirmations = [];
+    const t = settingsFixture({registry: registry(3, [managed(A, 'Main', {state, running: state === 'running', can_stop: false}), external()]),
+      confirm: message => { confirmations.push(message); return true; }});
+    await t.controller.load(); t.calls.length = 0;
+    const rows = t.elements['#browser-management-list'].children;
+    assert.deepEqual(rows[0].children.slice(1).map(node => node.textContent), ['Rename', 'Remove', 'Force remove…']);
+    assert.deepEqual(rows[1].children.slice(1).map(node => node.textContent), ['Rename', 'Remove']);
+    assert.equal(rows[0].children[2].disabled, false, state);
+    assert.equal(await t.controller.remove(A), true);
+    let post = t.calls.find(call => call[1] === 'POST');
+    assert.ok(post[0].endsWith('/remove'));
+    assert.deepEqual(Object.keys(post[2]).sort(), ['id', 'request_id', 'revision'].sort()); assert.equal(post[2].id, A);
+    assert.match(confirmations[0], /close the browser, then unregister/);
+    t.calls.length = 0;
+    assert.equal(await t.controller.remove(B), true);
+    post = t.calls.find(call => call[1] === 'POST');
+    assert.equal(post[2].id, B); assert.equal('force' in post[2], false);
+    assert.match(confirmations[1], /only unregister.*will not be closed/);
+  }
+});
+
+test('force remove requires explicit confirmation, warns of loss, and only posts for managed entries', async () => {
+  let accept = false; const confirmations = [];
+  const t = settingsFixture({confirm: message => { confirmations.push(message); return accept; }});
+  await t.controller.load(); t.calls.length = 0;
+  assert.equal(await t.controller.remove(A, true), false); assert.equal(t.calls.length, 0);
+  assert.match(confirmations[0], /Only the verified browser process/);
+  assert.match(confirmations[0], /Unsaved work will be lost/);
+  assert.match(confirmations[0], /profile is preserved/);
+  accept = true;
+  assert.equal(await t.controller.remove(B, true), false); assert.equal(t.calls.length, 0);
+  assert.equal(confirmations.length, 1);
+  assert.equal(await t.controller.remove(A, true), true);
+  const post = t.calls.find(call => call[1] === 'POST');
+  assert.ok(post[0].endsWith('/remove'));
+  assert.deepEqual({...post[2], request_id: '<uuid>'}, {revision: 3, request_id: '<uuid>', id: A, force: true});
+});
+
+test('compatibility stop delegates to normal remove without a stop POST', async () => {
   const t = settingsFixture(); await t.controller.load(); t.calls.length = 0;
-  assert.equal(await t.controller.stop(B), false); assert.equal(t.calls.length, 0);
-  assert.equal(await t.controller.remove(A), false); assert.equal(t.calls.length, 0);
-  const managedRemove = t.elements['#browser-management-list'].children[0].children.at(-1);
-  const externalStop = t.elements['#browser-management-list'].children[1].children[2];
-  assert.equal(managedRemove.disabled, true); assert.equal(externalStop.disabled, true);
-  assert.equal(await t.controller.remove(B), true);
-  const post = t.calls.find(call => call[0].endsWith('/remove'));
-  assert.deepEqual(Object.keys(post[2]).sort(), ['id', 'request_id', 'revision'].sort()); assert.equal(post[2].id, B);
+  assert.equal(await t.controller.stop(A), true);
+  assert.equal(await t.controller.stop(B), true);
+  const posts = t.calls.filter(call => call[1] === 'POST');
+  assert.equal(posts.length, 2);
+  assert.ok(posts.every(call => call[0].endsWith('/remove') && !('force' in call[2])));
+});
+
+test('remove revalidates captured identity and kind even at the same revision', async () => {
+  for (const force of [false, true]) for (const browsers of [[], [external(A, 'Reused')]]) {
+    let gets = 0;
+    const t = settingsFixture({request: async (url, method) => {
+      if (url.endsWith('/discovery')) return {browsers: [], unavailable: []};
+      assert.notEqual(method, 'POST');
+      return ++gets === 1 ? registry(3) : registry(3, browsers);
+    }});
+    await t.controller.load();
+    assert.equal(await t.controller.remove(A, force), false);
+    assert.match(t.controller.error, /state changed/);
+  }
+});
+
+test('unknown remove outcome retains UUID and blocks all retries until refresh restores pending force action', async () => {
+  let posts = 0, postedId;
+  const t = settingsFixture({request: async (url, method, body) => {
+    if (url.endsWith('/discovery')) return {browsers: [], unavailable: []};
+    if (method === 'POST') { posts++; postedId = body.request_id; throw Error('transport lost'); }
+    return registry(3, [managed(A, 'Main', {state: 'pending', running: false, can_stop: false})]);
+  }});
+  await t.controller.load();
+  assert.equal(await t.controller.remove(A), false); assert.equal(posts, 1);
+  assert.match(t.controller.error, new RegExp(postedId));
+  assert.ok(t.elements['#browser-management-list'].children[0].children.slice(1).every(node => node.disabled));
+  assert.equal(await t.controller.remove(A), false);
+  assert.equal(await t.controller.remove(A, true), false); assert.equal(posts, 1);
+  await t.controller.load(false);
+  assert.equal(t.controller.uncertain, true);
+  await t.controller.load(true);
+  assert.equal(t.controller.uncertain, false);
+  const buttons = t.elements['#browser-management-list'].children[0].children.slice(1);
+  assert.equal(buttons.find(node => node.textContent === 'Remove').disabled, false);
+  assert.equal(buttons.find(node => node.textContent === 'Force remove…').disabled, false);
+  assert.equal(posts, 1, 'refresh never retries the POST');
 });
 
 test('revision conflict refreshes projection and requires operator review without POST', async () => {

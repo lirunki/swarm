@@ -67,7 +67,9 @@ class FakeControls:
     def tabs(self):
         self.calls.append("tabs")
         return {
-            "tabs": [], "selected": None, "source_host": self.host,
+            "tabs": [],
+            "selected": None,
+            "source_host": self.host,
             "source_port": self.port,
         }
 
@@ -157,8 +159,7 @@ def test_external_registration_verifies_owner_on_every_list_and_request(registry
     assert listed["state"] == "error" and listed["running"] is False
     with pytest.raises(BrowserError, match="different browser"):
         value.request(browser_id, "tabs")
-    with pytest.raises(BrowserRegistryConflict, match="cannot be stopped"):
-        value.stop(operation(1, id=browser_id))
+    assert value.stop(operation(1, id=browser_id))["browsers"] == []
     assert launcher.stops == []
 
 
@@ -189,18 +190,16 @@ def test_external_hosts_are_canonical_and_endpoints_are_host_port_pairs(registry
     value, launcher = registry
     first_uuid, second_uuid = str(uuid4()), str(uuid4())
     launcher.identities[("10.0.0.8", 9222)] = {
-        "browser": "Chromium/Remote", "browser_id": first_uuid,
+        "browser": "Chromium/Remote",
+        "browser_id": first_uuid,
     }
     launcher.identities[("10.0.0.9", 9222)] = {
-        "browser": "Chromium/Remote", "browser_id": second_uuid,
+        "browser": "Chromium/Remote",
+        "browser_id": second_uuid,
     }
 
-    first = value.add_existing(
-        operation(0, name="Remote one", host="10.0.0.8", port=9222)
-    )
-    second = value.add_existing(
-        operation(1, name="Remote two", host="10.0.0.9", port=9222)
-    )
+    first = value.add_existing(operation(0, name="Remote one", host="10.0.0.8", port=9222))
+    second = value.add_existing(operation(1, name="Remote two", host="10.0.0.9", port=9222))
 
     assert [item["host"] for item in second["browsers"]] == ["10.0.0.8", "10.0.0.9"]
     assert value.request(first["operation"]["browser_id"], "tabs")["source_host"] == "10.0.0.8"
@@ -215,14 +214,28 @@ def test_legacy_external_record_defaults_host_without_rewriting_file(tmp_path):
     root.chmod(0o700)
     browser_uuid = str(uuid4())
     record = {
-        "id": str(uuid4()), "name": "Old external", "kind": "external",
-        "executable": None, "headless": False, "legacy": False,
-        "port": 9222, "browser_uuid": browser_uuid,
+        "id": str(uuid4()),
+        "name": "Old external",
+        "kind": "external",
+        "executable": None,
+        "headless": False,
+        "legacy": False,
+        "port": 9222,
+        "browser_uuid": browser_uuid,
     }
-    content = json.dumps({
-        "version": 1, "revision": 1, "legacy_imported": True,
-        "browsers": [record], "receipts": [],
-    }, separators=(",", ":")) + "\n"
+    content = (
+        json.dumps(
+            {
+                "version": 1,
+                "revision": 1,
+                "legacy_imported": True,
+                "browsers": [record],
+                "receipts": [],
+            },
+            separators=(",", ":"),
+        )
+        + "\n"
+    )
     path = root / "registry.json"
     path.write_text(content)
     path.chmod(0o600)
@@ -236,37 +249,37 @@ def test_legacy_external_record_defaults_host_without_rewriting_file(tmp_path):
     assert path.read_text() == content
 
 
-def test_managed_remove_allowed_when_stopped_endpoint_is_unreachable(registry, monkeypatch):
+def test_managed_remove_allowed_when_confirmed_exited_endpoint_is_unreachable(
+    registry, monkeypatch
+):
     value, launcher = registry
     launched = value.launch(operation(0, name="Stale", executable=None, headless=True))
     browser_id = launched["operation"]["browser_id"]
     monkeypatch.setattr(
         launcher,
         "probe_identity",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("unreachable CDP")),
+        lambda *_args, **_kwargs: None,  # Confirmed absent endpoint, not a probe failure.
     )
 
+    monkeypatch.setattr(launcher, "process_state", lambda *args: "gone", raising=False)
     removed = value.remove(operation(1, id=browser_id))
 
     assert removed["browsers"] == []
     assert value.list()["browsers"] == []
 
 
-def test_managed_remove_refuses_running_then_preserves_profile_after_stop(registry):
+def test_managed_remove_stops_running_and_preserves_profile(registry):
     value, launcher = registry
     launch_request = operation(0, name="Managed", executable=None, headless=True)
     launched = value.launch(launch_request)
     browser_id = launched["operation"]["browser_id"]
     profile = value.instances / UUID(browser_id).hex / "remote-browser" / "profile"
 
-    with pytest.raises(BrowserRegistryConflict, match="Stop"):
-        value.remove(operation(1, id=browser_id))
-    stopped = value.stop(operation(1, id=browser_id))
-    assert stopped["revision"] == 2 and len(launcher.stops) == 1
-    removed = value.remove(operation(2, id=browser_id))
+    removed = value.remove(operation(1, id=browser_id))
+    assert removed["revision"] == 2 and len(launcher.stops) == 1
     assert removed["browsers"] == []
     replayed = value.launch(launch_request)
-    assert replayed["revision"] == 3 and replayed["browsers"] == []
+    assert replayed["revision"] == 2 and replayed["browsers"] == []
     assert len(launcher.launches) == 1
     assert profile.exists()
 
@@ -323,15 +336,17 @@ def test_definite_launch_failure_removes_reservation_and_replays_conflict(regist
     saved = json.loads(value.path.read_text())
     assert saved["revision"] == 0
     assert saved["browsers"] == []
-    assert saved["receipts"] == [{
-        "request_id": request["request_id"],
-        "payload_hash": saved["receipts"][0]["payload_hash"],
-        "status": "failed",
-        "action": "launch",
-        "browser_id": browser_id,
-        "revision": 0,
-        "error": "Microsoft Edge was not found on Windows",
-    }]
+    assert saved["receipts"] == [
+        {
+            "request_id": request["request_id"],
+            "payload_hash": saved["receipts"][0]["payload_hash"],
+            "status": "failed",
+            "action": "launch",
+            "browser_id": browser_id,
+            "revision": 0,
+            "error": "Microsoft Edge was not found on Windows",
+        }
+    ]
     assert profile.is_dir()
 
     with pytest.raises(BrowserRegistryConflict, match="Microsoft Edge was not found"):
@@ -351,7 +366,9 @@ def test_uncertain_pending_launch_is_not_resent(registry):
     launcher.fail_after_launch = False
 
     restarted = BrowserRegistry(value.home, {}, launcher=launcher, browser_factory=FakeControls)
-    with pytest.raises(BrowserRegistryUncertain, match=f"Request ID: {request['request_id']}") as caught:
+    with pytest.raises(
+        BrowserRegistryUncertain, match=f"Request ID: {request['request_id']}"
+    ) as caught:
         restarted.launch(request)
     assert caught.value.request_id == request["request_id"]
     assert len(launcher.launches) == 1
@@ -364,21 +381,16 @@ def test_pending_stop_recovers_on_list_and_can_then_be_removed(registry):
     launcher.fail_after_stop = True
     stop_request = operation(1, id=browser_id)
 
-    with pytest.raises(BrowserRegistryUncertain, match=stop_request["request_id"]):
+    with pytest.raises(BrowserError, match="stop response was lost"):
         value.stop(stop_request)
     saved = json.loads(value.path.read_text())
     assert saved["revision"] == 1
     assert saved["receipts"][-1]["status"] == "pending"
 
-    listed = value.list()
-    assert listed["revision"] == 2
-    assert listed["browsers"][0]["state"] == "stopped"
+    removed = value.remove(operation(1, id=browser_id))
     saved = json.loads(value.path.read_text())
-    assert saved["receipts"][-1]["status"] == "completed"
-    assert saved["receipts"][-1]["revision"] == 2
-
-    removed = value.remove(operation(2, id=browser_id))
-    assert removed["revision"] == 3
+    assert all(receipt["status"] == "completed" for receipt in saved["receipts"])
+    assert removed["revision"] == 2
     assert removed["browsers"] == []
 
 
@@ -410,7 +422,9 @@ def test_slow_launch_releases_file_lock_and_preserves_unrelated_revision(registr
     assert launched["revision"] == 3
     assert {item["name"] for item in launched["browsers"]} == {"Renamed", "Two"}
     receipts = json.loads(value.path.read_text())["receipts"]
-    launch_receipt = next(item for item in receipts if item["request_id"] == launch_request["request_id"])
+    launch_receipt = next(
+        item for item in receipts if item["request_id"] == launch_request["request_id"]
+    )
     assert launch_receipt["status"] == "completed"
     assert launch_receipt["revision"] == 3
 

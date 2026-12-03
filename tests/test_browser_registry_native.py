@@ -17,7 +17,7 @@ import pytest
 from test_remote_browser_native import local_pages, native_chromium  # noqa: F401
 
 from swarm import edgemcp_launcher
-from swarm.browser_registry import BrowserRegistry, BrowserRegistryConflict
+from swarm.browser_registry import BrowserRegistry
 from swarm.browser_settings import BrowserSettings
 from swarm.remote_browser import RemoteBrowser
 
@@ -156,7 +156,7 @@ def test_native_registry_runs_two_isolated_managed_browsers(
         assert processes[first_id].poll() is not None
 
         after_first_stop = {item["id"]: item for item in registry.list()["browsers"]}
-        assert after_first_stop[first_id]["running"] is False
+        assert first_id not in after_first_stop
         assert after_first_stop[second_id]["running"] is True
         assert processes[second_id].poll() is None
         second_tabs = registry.request(second_id, "tabs")
@@ -168,7 +168,6 @@ def test_native_registry_runs_two_isolated_managed_browsers(
             )
         )
 
-        registry.remove(_operation(registry, id=first_id))
         remaining = registry.list()["browsers"]
         assert [item["id"] for item in remaining] == [second_id]
         assert first_profile.is_dir()
@@ -232,12 +231,10 @@ def test_native_registry_registers_external_without_owning_lifecycle(
         assert record["browser_uuid"] == state["browser_id"]
         assert registry.request(registered_id, "tabs")["tabs"]
 
-        with pytest.raises(BrowserRegistryConflict, match="cannot be stopped"):
-            registry.stop(_operation(registry, id=registered_id))
+        registry.stop(_operation(registry, id=registered_id))
         assert external.status()["running"] is True
         assert external_process.poll() is None
 
-        registry.remove(_operation(registry, id=registered_id))
         assert registry.list()["browsers"] == []
         assert external.status()["running"] is True
         assert external_process.poll() is None

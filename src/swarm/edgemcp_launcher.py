@@ -4,6 +4,7 @@ Adapted from EdgeMCP commit c09dc257886305539ea90bc454ceda63b9b150a6.
 The browser intentionally outlives this process. Retained launch attempts prevent
 retrying a slow launch from creating a second browser.
 """
+
 from __future__ import annotations
 
 import errno
@@ -11,6 +12,7 @@ import ipaddress
 import json
 import os
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -30,9 +32,16 @@ _ATTEMPTS: dict[tuple[int, str], object] = {}
 _READY: set[tuple[int, str]] = set()
 
 _LINUX_BROWSER_COMMANDS = (
-    ("Microsoft Edge", (
-        "msedge", "microsoft-edge", "microsoft-edge-stable", "msedge-stable", "msedge-beta",
-    )),
+    (
+        "Microsoft Edge",
+        (
+            "msedge",
+            "microsoft-edge",
+            "microsoft-edge-stable",
+            "msedge-stable",
+            "msedge-beta",
+        ),
+    ),
     ("Google Chrome", ("google-chrome", "google-chrome-stable", "googlechrome")),
     ("Chromium", ("chromium-browser", "chromium")),
 )
@@ -90,6 +99,10 @@ def _local_free_port() -> int:
 def _port_is_locally_available(port: int) -> bool:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            # Reuse closed TCP connections, not an active listener. Without this,
+            # a just-stopped browser's TIME_WAIT connections look like a live port.
+            if sys.platform != "win32":
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             listener.bind(("127.0.0.1", port))
         return True
     except OSError:
@@ -185,9 +198,7 @@ def _rooted(root: Path, absolute: str) -> Path:
     return Path(absolute) if root == Path("/") else root / absolute.lstrip("/")
 
 
-def _wsl_powershell_available(
-    environ: dict[str, str], root: Path, search_path: str | None
-) -> bool:
+def _wsl_powershell_available(environ: dict[str, str], root: Path, search_path: str | None) -> bool:
     path_value = search_path if search_path is not None else environ.get("PATH")
     if shutil.which("powershell.exe", path=path_value):
         return True
@@ -228,9 +239,14 @@ def discover_browsers(
     if platform == "win32":
         for variable in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"):
             if environ.get(variable):
-                add("Microsoft Edge", Path(environ[variable]) / "Microsoft/Edge/Application/msedge.exe")
+                add(
+                    "Microsoft Edge",
+                    Path(environ[variable]) / "Microsoft/Edge/Application/msedge.exe",
+                )
         for name, command in (("Microsoft Edge", "msedge.exe"), ("Google Chrome", "chrome.exe")):
-            found = shutil.which(command, path=search_path if search_path is not None else environ.get("PATH"))
+            found = shutil.which(
+                command, path=search_path if search_path is not None else environ.get("PATH")
+            )
             if found:
                 add(name, found)
         return {"browsers": browsers, "unavailable": unavailable}
@@ -239,7 +255,10 @@ def discover_browsers(
         for name, candidate in (
             ("Microsoft Edge", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
             ("Google Chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
-            ("Microsoft Edge", Path.home() / "Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+            (
+                "Microsoft Edge",
+                Path.home() / "Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            ),
         ):
             add(name, candidate)
         for name, command in (
@@ -247,7 +266,9 @@ def discover_browsers(
             ("Google Chrome", "google-chrome"),
             ("Chromium", "chromium"),
         ):
-            found = shutil.which(command, path=search_path if search_path is not None else environ.get("PATH"))
+            found = shutil.which(
+                command, path=search_path if search_path is not None else environ.get("PATH")
+            )
             if found:
                 add(name, found)
         return {"browsers": browsers, "unavailable": unavailable}
@@ -274,17 +295,21 @@ def discover_browsers(
                 break
         if windows_edge is not None:
             if _wsl_powershell_available(environ, root_path, search_path):
-                browsers.append({
-                    "name": "Microsoft Edge via WSL",
-                    "executable": wsl_edge.SENTINEL,
-                    "supported": True,
-                })
+                browsers.append(
+                    {
+                        "name": "Microsoft Edge via WSL",
+                        "executable": wsl_edge.SENTINEL,
+                        "supported": True,
+                    }
+                )
             else:
-                unavailable.append({
-                    "name": "Windows Microsoft Edge",
-                    "executable": str(windows_edge),
-                    "reason": "Use native Windows Swarm or install Edge/Chromium inside WSL.",
-                })
+                unavailable.append(
+                    {
+                        "name": "Windows Microsoft Edge",
+                        "executable": str(windows_edge),
+                        "reason": "Use native Windows Swarm or install Edge/Chromium inside WSL.",
+                    }
+                )
     return {"browsers": browsers, "unavailable": unavailable}
 
 
@@ -316,9 +341,7 @@ def _find_browser(configured: str | None) -> Path | str:
     raise RuntimeError("Edge or Chromium was not found; configure a browser executable")
 
 
-def probe_identity(
-    port: int, timeout: float = 1, host: str = "127.0.0.1"
-) -> dict[str, str] | None:
+def probe_identity(port: int, timeout: float = 1, host: str = "127.0.0.1") -> dict[str, str] | None:
     """Return validated CDP browser metadata, or None when nothing is listening."""
     _validate_port(port)
     host = canonical_cdp_host(host)
@@ -366,7 +389,9 @@ def probe_identity(
             raise ValueError("non-canonical browser ID")
         browser_id = canonical_browser_id
     except (OSError, ValueError, AttributeError, TypeError) as exc:
-        raise RuntimeError(f"Port {port} is occupied but is not a ready browser CDP endpoint") from exc
+        raise RuntimeError(
+            f"Port {port} is occupied but is not a ready browser CDP endpoint"
+        ) from exc
     prefixes = ("Edg/", "Microsoft Edge/", "Chrome/", "Chromium/", "HeadlessChrome/")
     if not isinstance(version, str) or not version.startswith(prefixes):
         raise RuntimeError(f"Port {port} is occupied by a non-browser service")
@@ -416,7 +441,13 @@ def stop_browser(port: int, browser_id: str, timeout: float = 5) -> dict:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise RuntimeError("Browser stop could not be confirmed; retry status before acting")
-        identity = probe_identity(port, timeout=min(1, remaining))
+        try:
+            identity = probe_identity(port, timeout=min(1, remaining))
+        except (RuntimeError, OSError):
+            # Chromium can reset HTTP while its listener is closing. This is not
+            # proof of exit; keep observing, without sending Browser.close again.
+            time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+            continue
         if identity is None:
             return {"running": False, "stopped": True}
         if identity["browser_id"] != browser_id:
@@ -426,6 +457,125 @@ def stop_browser(port: int, browser_id: str, timeout: float = 5) -> dict:
                 "error": "The stopped browser's CDP port now belongs to a different browser",
             }
         time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+
+
+def _linux_identity(pid: int) -> dict:
+    root = Path("/proc") / str(pid)
+    fields = (root / "stat").read_text().rsplit(")", 1)[1].split()
+    if fields[0] == "Z":
+        return {"pid": pid, "birth": fields[19], "exe": "", "args": [], "zombie": True}
+    return {
+        "pid": pid,
+        "birth": fields[19],
+        "exe": str((root / "exe").resolve(strict=True)),
+        "args": (root / "cmdline").read_bytes().split(b"\0"),
+    }
+
+
+def process_identity(port: int, profile: str | os.PathLike[str]) -> dict | None:
+    with _LOCK:
+        process = _ATTEMPTS.get((port, str(Path(profile).expanduser().resolve())))
+    if sys.platform != "linux" or not isinstance(process, subprocess.Popen):
+        return None
+    try:
+        identity = _linux_identity(process.pid)
+        return {key: identity[key] for key in ("pid", "birth", "exe")}
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _saved_state(saved: dict, profile: str | os.PathLike[str]) -> str:
+    try:
+        identity = _linux_identity(saved["pid"])
+        if identity["birth"] != saved["birth"] or identity.get("zombie"):
+            return "gone"
+        argument = f"--user-data-dir={Path(profile).expanduser().resolve()}".encode()
+        return (
+            "alive"
+            if identity["exe"] == saved["exe"] and argument in identity["args"]
+            else "unknown"
+        )
+    except FileNotFoundError:
+        return "unknown" if (Path("/proc") / str(saved.get("pid"))).exists() else "gone"
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return "unknown"
+
+
+def process_state(port: int, profile: str | os.PathLike[str], saved: dict | None = None) -> str:
+    """Physical launch proof, independent of the current CDP listener."""
+    key = (port, str(Path(profile).expanduser().resolve()))
+    with _LOCK:
+        process = _ATTEMPTS.get(key)
+    if process is None:
+        return _saved_state(saved, profile) if saved and sys.platform == "linux" else "unknown"
+    return "gone" if process.poll() is not None else "alive"
+
+
+def owns_listener(port: int, profile: str | os.PathLike[str], saved: dict | None = None) -> bool:
+    """Verify listener socket ownership before adopting an unfinished launch UUID."""
+    with _LOCK:
+        process = _ATTEMPTS.get((port, str(Path(profile).expanduser().resolve())))
+    if isinstance(process, wsl_edge.WindowsEdgeHandle):
+        return process.owns_port() is True
+    if sys.platform != "linux":
+        return False
+    proof = process_identity(port, profile) if process is not None else saved
+    if not proof or _saved_state(proof, profile) != "alive":
+        return False
+    try:
+        root = Path("/proc") / str(proof["pid"])
+        sockets = {os.readlink(fd) for fd in (root / "fd").iterdir()}
+        for table in ("tcp", "tcp6"):
+            for row in (root / "net" / table).read_text().splitlines()[1:]:
+                fields = row.split()
+                if (
+                    fields[3] == "0A"
+                    and int(fields[1].split(":")[1], 16) == port
+                    and f"socket:[{fields[9]}]" in sockets
+                ):
+                    return _saved_state(proof, profile) == "alive"
+    except (OSError, ValueError, KeyError, IndexError):
+        pass
+    return False
+
+
+def force_stop(port: int, profile: str | os.PathLike[str], saved: dict | None = None) -> None:
+    """Kill only a retained direct child or a bridge-verified Windows handle."""
+    key = (port, str(Path(profile).expanduser().resolve()))
+    with _LOCK:
+        process = _ATTEMPTS.get(key)
+    if process is None and saved and sys.platform == "linux" and hasattr(os, "pidfd_open"):
+        if _saved_state(saved, profile) == "gone":
+            return
+        descriptor = os.pidfd_open(saved["pid"])
+        try:
+            if _saved_state(saved, profile) != "alive":
+                raise RuntimeError(
+                    "Dedicated profile, executable and process birth could not be verified; no kill"
+                )
+            signal.pidfd_send_signal(descriptor, signal.SIGKILL)
+        finally:
+            os.close(descriptor)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if _saved_state(saved, profile) == "gone":
+                return
+            time.sleep(0.1)
+        raise RuntimeError("Process exit is unconfirmed; entry retained")
+    if process is None:
+        raise RuntimeError(
+            "Cannot verify process ownership after controller restart. "
+            "Close the dedicated browser manually, then retry Remove; profile files are preserved."
+        )
+    if process.poll() is not None:
+        return
+    if isinstance(process, wsl_edge.WindowsEdgeHandle):
+        process.force_stop()
+    elif isinstance(process, subprocess.Popen):
+        process.kill()
+        process.wait(timeout=5)
+    else:
+        raise RuntimeError("Cannot verify dedicated browser process; no process was killed")
 
 
 def launch(
@@ -463,13 +613,10 @@ def launch(
             identity = None
         if identity:
             if expected_browser_id is not None:
-                if (
-                    identity["browser_id"] != expected_browser_id
-                    and (key not in _ATTEMPTS or key in _READY)
+                if identity["browser_id"] != expected_browser_id and (
+                    key not in _ATTEMPTS or key in _READY
                 ):
-                    raise BrowserPortOccupied(
-                        f"CDP port {port} belongs to a different browser"
-                    )
+                    raise BrowserPortOccupied(f"CDP port {port} belongs to a different browser")
             elif key not in _ATTEMPTS:
                 raise BrowserPortOccupied(
                     f"CDP port {port} is already occupied by an unowned browser"
@@ -483,8 +630,8 @@ def launch(
                 if owner is not True:
                     message = (
                         f"Windows CDP port {port} belongs to a different process"
-                        if owner is False else
-                        f"Windows CDP port {port} ownership could not be verified"
+                        if owner is False
+                        else f"Windows CDP port {port} ownership could not be verified"
                     )
                     raise wsl_edge.WslEdgeLaunchError(
                         message,
@@ -495,8 +642,10 @@ def launch(
             if key in _ATTEMPTS:
                 _READY.add(key)
             return {
-                "started": False, "already_running": True,
-                "browser": identity["browser"], "browser_id": identity["browser_id"],
+                "started": False,
+                "already_running": True,
+                "browser": identity["browser"],
+                "browser_id": identity["browser_id"],
             }
         if key in _READY:
             _READY.discard(key)
@@ -522,16 +671,17 @@ def launch(
                 # the HTTP probe. It occurs before Popen, so failure has no launch
                 # side effect and is safe for a fresh RemoteBrowser to relocate.
                 if not _port_is_locally_available(port):
-                    raise BrowserPortOccupied(
-                        f"CDP port {port} is occupied before browser launch"
-                    )
+                    raise BrowserPortOccupied(f"CDP port {port} is occupied before browser launch")
                 profile_path.mkdir(parents=True, exist_ok=True, mode=0o700)
                 if os.name != "nt":
                     profile_path.chmod(0o700)
                 command = [
-                    str(browser), f"--remote-debugging-port={port}",
-                    "--remote-debugging-address=127.0.0.1", f"--user-data-dir={profile_path}",
-                    "--no-first-run", "--no-default-browser-check",
+                    str(browser),
+                    f"--remote-debugging-port={port}",
+                    "--remote-debugging-address=127.0.0.1",
+                    f"--user-data-dir={profile_path}",
+                    "--no-first-run",
+                    "--no-default-browser-check",
                 ]
                 if headless:
                     command.append("--headless=new")
@@ -541,12 +691,19 @@ def launch(
                 # working there, at the cost of disabling system proxy resolution.
                 if sys.platform != "win32" and "ANDROID_ROOT" in os.environ:
                     command.extend(
-                        ("--single-process", "--no-zygote", "--disable-gpu", "--disable-gpu-compositing")
+                        (
+                            "--single-process",
+                            "--no-zygote",
+                            "--disable-gpu",
+                            "--disable-gpu-compositing",
+                        )
                     )
                 command.append("about:blank")
                 options = dict(
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL, shell=False,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    shell=False,
                 )
                 if sys.platform == "win32":
                     options["creationflags"] = (
@@ -581,17 +738,21 @@ def launch(
                     if owner is not True:
                         message = (
                             f"Windows CDP port {port} belongs to a different process"
-                            if owner is False else
-                            f"Windows CDP port {port} ownership could not be verified"
+                            if owner is False
+                            else f"Windows CDP port {port} ownership could not be verified"
                         )
                         raise wsl_edge.WslEdgeLaunchError(
-                            message, started=True, definite=False,
+                            message,
+                            started=True,
+                            definite=False,
                             code="ownership_conflict" if owner is False else "ownership_unknown",
                         )
                 _READY.add(key)
                 return {
-                    "started": started, "already_running": False,
-                    "browser": identity["browser"], "browser_id": identity["browser_id"],
+                    "started": started,
+                    "already_running": False,
+                    "browser": identity["browser"],
+                    "browser_id": identity["browser_id"],
                     "launch_pid": process.pid,
                 }
             code = process.poll()

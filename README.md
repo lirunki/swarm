@@ -919,10 +919,21 @@ needed.
   Swarm verifies and remembers its debugger identity; it does not launch anything.
   Registering exposes that browser's existing tabs/logins to authorized operators,
   so use only a browser you intend to share.
-- **Rename** changes the list label. **Stop** gracefully closes a running browser
-  launched by Swarm, retaining its profile. **Remove** unregisters an external or
-  stopped managed entry; it never deletes a profile. External browsers have no Stop
-  permission. Stop managed browsers before removing them.
+- **Rename** changes the list label. **Remove** gracefully closes a Swarm-launched
+  browser and unregisters it in one action, retaining its profile. An external CDP
+  entry is only unregistered, never terminated. There is no separate Stop action.
+- **Force remove…** is an explicit managed-browser fallback with a stronger warning.
+  It kills only a process whose dedicated profile and process identity are verified;
+  if ownership cannot be proved, it refuses and keeps the entry. No process is killed
+  merely because it occupies the recorded port. Force can lose unsaved page work.
+
+An interrupted launch or shutdown leaves a durable pending receipt. Older versions
+refused removal whenever such a receipt existed, even after the browser was gone.
+Removal now reconciles physical state and resolves the old receipt after confirmed
+cleanup. An unreachable CDP endpoint alone is not proof of process exit. If old
+records lack enough ownership information after a controller restart, close that
+dedicated browser on its host before retrying Remove. Profiles/cookies are never
+deleted by either removal mode.
 
 There is no global enable-launcher checkbox: only explicitly launched or registered
 entries can be selected. Up to 16 named instances are supported per owner, with

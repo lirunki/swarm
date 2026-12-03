@@ -5,6 +5,7 @@ c09dc257886305539ea90bc454ceda63b9b150a6. This module adds only settings,
 a stable private CDP port, and route-shaped request validation; it has no MCP,
 SSH, custom CDP protocol, or browser-stream implementation.
 """
+
 from __future__ import annotations
 
 import json
@@ -12,6 +13,7 @@ import os
 import socket
 import stat
 import threading
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -107,7 +109,9 @@ class RemoteBrowser:
             if info.st_size > 4096:
                 raise BrowserError("Invalid remote browser state")
             value = json.loads(self.state_path.read_text(encoding="utf-8"))
-            port = value.get("port") if isinstance(value, dict) and value.get("version") == 1 else None
+            port = (
+                value.get("port") if isinstance(value, dict) and value.get("version") == 1 else None
+            )
             browser_id = value.get("browser_id") if isinstance(value, dict) else None
             if type(port) is not int or not 1 <= port <= 65535:
                 raise BrowserError("Invalid remote browser state")
@@ -119,7 +123,10 @@ class RemoteBrowser:
                     browser_id = canonical_browser_id
                 except (ValueError, AttributeError, TypeError) as exc:
                     raise BrowserError("Invalid remote browser state") from exc
-            return {"port": port, "browser_id": browser_id}
+            result = {"port": port, "browser_id": browser_id}
+            if isinstance(value.get("process"), dict):
+                result["process"] = value["process"]
+            return result
         except FileNotFoundError:
             return None
         except (OSError, UnicodeError, ValueError) as exc:
@@ -133,6 +140,11 @@ class RemoteBrowser:
         _private_directory(self.root)
         temporary = self.root / f".state-{uuid4().hex}.tmp"
         value = {"version": 1, "port": port}
+        identify = getattr(self._launcher, "process_identity", None)
+        if identify:
+            proof = identify(port, self.profile)
+            if proof:
+                value["process"] = proof
         if browser_id is not None:
             value["browser_id"] = str(UUID(browser_id))
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -187,7 +199,9 @@ class RemoteBrowser:
             config = self._config()
             if not config["enabled"]:
                 return {
-                    "enabled": False, "running": False, "state": "disabled",
+                    "enabled": False,
+                    "running": False,
+                    "state": "disabled",
                     "error": self._last_error,
                 }
             state = self._read_state()
@@ -196,23 +210,40 @@ class RemoteBrowser:
             try:
                 identity = self._launcher.probe_identity(state["port"])
                 if identity is not None and (
-                    state["browser_id"] is None
-                    or identity["browser_id"] != state["browser_id"]
+                    state["browser_id"] is None or identity["browser_id"] != state["browser_id"]
                 ):
-                    raise RuntimeError(
-                        f"CDP port {state['port']} belongs to an unowned browser"
-                    )
+                    raise RuntimeError(f"CDP port {state['port']} belongs to an unowned browser")
             except (RuntimeError, ValueError) as exc:
                 self._last_error = str(exc)
                 return {
-                    "enabled": True, "running": False, "state": "error",
+                    "enabled": True,
+                    "running": False,
+                    "state": "error",
                     "error": self._last_error,
                 }
+            if identity is None:
+                physical = getattr(self._launcher, "process_state", None)
+                if physical:
+                    args = (state["port"], self.profile)
+                    outcome = (
+                        physical(*args, state["process"])
+                        if state.get("process")
+                        else physical(*args)
+                    )
+                    if outcome != "gone":
+                        return {
+                            "enabled": True,
+                            "running": False,
+                            "state": "error",
+                            "error": "CDP unreachable; dedicated process exit is unverified",
+                        }
             self._last_error = None
             running = identity is not None
             return {
-                "enabled": True, "running": running,
-                "state": "running" if running else "stopped", "error": None,
+                "enabled": True,
+                "running": running,
+                "state": "running" if running else "stopped",
+                "error": None,
                 **({"browser": identity["browser"]} if identity else {}),
             }
 
@@ -234,21 +265,10 @@ class RemoteBrowser:
                     state = {"port": port, "browser_id": None}
                 else:
                     port = state["port"]
-                    expected_browser_id = state["browser_id"]
-                    identity = None
-                    try:
-                        identity = self._launcher.probe_identity(port)
-                    except (RuntimeError, ValueError, OSError):
-                        # An unprobeable old port is not a safe launch target.
-                        identity = None
-                    if (
-                        identity is None
-                        or expected_browser_id is None
-                        or identity["browser_id"] != expected_browser_id
-                    ):
-                        # Reuse a saved port only for its exact verified browser.
-                        # Otherwise choose an available candidate before launch;
-                        # never attach to or stop a foreign listener on stale state.
+                    if state["browser_id"] is None:
+                        # Only unbound saved state may move to a fresh candidate.
+                        # Keep owned state intact: the launcher must validate its
+                        # recorded identity before reusing or rejecting the port.
                         port = self._new_port(config["executable"], {port})
                         self._write_state(port, None)
                         state = {"port": port, "browser_id": None}
@@ -266,13 +286,17 @@ class RemoteBrowser:
             for attempt in range(max_attempts):
                 try:
                     launched = self._launcher.launch(
-                        port, executable=config["executable"], profile=self.profile,
-                        headless=config["headless"], expected_browser_id=expected_browser_id,
+                        port,
+                        executable=config["executable"],
+                        profile=self.profile,
+                        headless=config["headless"],
+                        expected_browser_id=expected_browser_id,
                     )
                     break
                 except (RuntimeError, ValueError, OSError) as exc:
                     can_relocate = (
-                        getattr(exc, "code", None) == "port_occupied"
+                        expected_browser_id is None
+                        and getattr(exc, "code", None) == "port_occupied"
                         and getattr(exc, "definite", None) is True
                         and getattr(exc, "started", None) is False
                         and attempt < max_attempts - 1
@@ -289,6 +313,7 @@ class RemoteBrowser:
                             continue
                         except (RuntimeError, ValueError, OSError) as selection_error:
                             exc = selection_error
+                    self._write_state(port, expected_browser_id)
                     self._last_error = str(exc)
                     raise self._browser_error(exc) from exc
             try:
@@ -338,6 +363,17 @@ class RemoteBrowser:
             except (RuntimeError, ValueError) as exc:
                 raise BrowserError(str(exc)) from exc
             if identity is None:
+                physical = getattr(self._launcher, "process_state", None)
+                args = (state["port"], self.profile)
+                outcome = (
+                    (physical(*args, state["process"]) if state.get("process") else physical(*args))
+                    if physical
+                    else "gone"
+                )
+                if outcome != "gone":
+                    raise BrowserError(
+                        "CDP is unreachable but process exit is unverified; close the dedicated browser manually or request verified force"
+                    )
                 self._detach_controls()
                 result = {"running": False, "stopped": False}
                 self._last_error = None
@@ -359,6 +395,95 @@ class RemoteBrowser:
             self._stop_results[key] = dict(result)
             self._last_error = result.get("error")
             return result
+
+    def remove(self, request_id: Any, *, force: bool = False) -> dict:
+        """Close the owned browser without touching its profile or foreign listeners."""
+        with self._lock:
+            state = self._read_state()
+            if state is None:
+                self._detach_controls()
+                return {"running": False}
+            physical = getattr(self._launcher, "process_state", None)
+
+            def proof() -> str:
+                if not physical:
+                    return "unknown"
+                if state.get("process"):
+                    return physical(state["port"], self.profile, state["process"])
+                return physical(state["port"], self.profile)
+
+            def endpoint_gone() -> bool:
+                try:
+                    identity = self._launcher.probe_identity(state["port"])
+                except (RuntimeError, ValueError, OSError):
+                    return False
+                # A dead launch wrapper does not prove its delegated browser
+                # exited. Without a recorded UUID, any endpoint is ambiguous.
+                return identity is None or (
+                    state["browser_id"] is not None
+                    and identity["browser_id"] != state["browser_id"]
+                )
+
+            def confirmed_gone() -> bool:
+                return proof() == "gone" and endpoint_gone()
+
+            if confirmed_gone():
+                self._detach_controls()
+                return {"running": False}
+            try:
+                if state["browser_id"] is None:
+                    owns = getattr(self._launcher, "owns_listener", None)
+                    args = (state["port"], self.profile)
+
+                    def owns_current() -> bool:
+                        if not owns:
+                            return False
+                        return (
+                            owns(*args, state["process"]) if state.get("process") else owns(*args)
+                        )
+
+                    if owns_current():
+                        identity = self._launcher.probe_identity(state["port"])
+                        if identity and owns_current():
+                            self._write_state(state["port"], identity["browser_id"])
+                            state = self._read_state()
+                result = self.stop(request_id)
+                deadline = time.monotonic() + 2
+                while proof() == "alive" and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                if proof() == "alive":
+                    raise BrowserError(
+                        "Dedicated browser process is still alive; retry Remove or request verified force with a new request_id"
+                    )
+                # A browser UUID and successful close provide graceful proof;
+                # an unfinished launch without an identity needs physical proof.
+                if state["browser_id"] is None:
+                    raise BrowserError("Pending launch process ownership is unknown")
+                if not endpoint_gone():
+                    raise BrowserError("Owned browser exit could not be confirmed; entry retained")
+                return result
+            except (BrowserError, RuntimeError, ValueError, OSError):
+                if confirmed_gone():
+                    self._detach_controls()
+                    return {"running": False}
+                if not force:
+                    raise
+                helper = getattr(self._launcher, "force_stop", None)
+                if helper is None:
+                    raise BrowserError(
+                        "Force ownership verification is unavailable; close the dedicated browser manually"
+                    ) from None
+                try:
+                    if state.get("process"):
+                        helper(state["port"], self.profile, state["process"])
+                    else:
+                        helper(state["port"], self.profile)
+                except (RuntimeError, ValueError, OSError) as exc:
+                    raise BrowserError(str(exc)) from exc
+                if not confirmed_gone():
+                    raise BrowserError("Forced browser exit could not be confirmed; entry retained")
+                self._detach_controls()
+                return {"running": False, "forced": True}
 
     def _remember_stop(self, key: str, result: dict | None) -> None:
         if len(self._stop_results) >= 256:
@@ -417,8 +542,20 @@ class RemoteBrowser:
                 raise ValueError("Supply body or query, not both")
             data = self._payload(query if query is not None else body)
             allowed = {
-                "tabs", "screenshot", "new", "select", "close", "back", "forward",
-                "reload", "resize", "click", "drag", "text", "key", "copy",
+                "tabs",
+                "screenshot",
+                "new",
+                "select",
+                "close",
+                "back",
+                "forward",
+                "reload",
+                "resize",
+                "click",
+                "drag",
+                "text",
+                "key",
+                "copy",
             }
             if not isinstance(action, str) or action not in allowed:
                 raise ValueError("Unsupported browser action")
@@ -471,7 +608,8 @@ class RemoteBrowser:
             if action == "click":
                 message = "x_ratio and y_ratio must be numbers from 0 to 1"
                 return controls.click(
-                    target, self._ratio(data.get("x_ratio"), message),
+                    target,
+                    self._ratio(data.get("x_ratio"), message),
                     self._ratio(data.get("y_ratio"), message),
                 )
             if action == "drag":

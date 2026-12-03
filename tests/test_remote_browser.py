@@ -221,9 +221,7 @@ def test_launch_uses_stable_private_state_and_fixed_profile(harness, tmp_path, m
     assert remote.status()["browser"] == "Chromium/Fake"
 
 
-def test_fresh_launch_relocates_after_definite_preflight_port_collision(
-    tmp_path, monkeypatch
-):
+def test_fresh_launch_relocates_after_definite_preflight_port_collision(tmp_path, monkeypatch):
     ports = iter([41001, 41002])
     monkeypatch.setattr("swarm.remote_browser._free_port", lambda: next(ports))
 
@@ -259,27 +257,35 @@ def test_fresh_launch_relocates_after_definite_preflight_port_collision(
 
 
 @pytest.mark.parametrize("executable", ["/chromium", "/msedge", "wsl:msedge"])
-def test_launch_relocates_after_port_collision_with_saved_browser_state(
+def test_launch_relocates_after_port_collision_with_saved_unbound_state(
     tmp_path, monkeypatch, executable
 ):
-    first_port, replacement_port = 42501, 42502
-    old_browser_id = "22222222-2222-4222-8222-222222222222"
-    monkeypatch.setattr("swarm.remote_browser._free_port", lambda: replacement_port)
+    saved_port, first_port, replacement_port = 42500, 42501, 42502
+    ports = iter([first_port, replacement_port])
+    monkeypatch.setattr("swarm.remote_browser._free_port", lambda: next(ports))
 
     class CollisionLauncher:
         def __init__(self):
             self.launches = []
             self.free_ports = []
+            self.browser_id = None
+
+        def probe_identity(self, port, timeout=1):
+            if self.browser_id is None:
+                return None
+            assert port == replacement_port
+            return {"browser": "Microsoft Edge/Fake", "browser_id": self.browser_id}
 
         def free_port(self, *, executable=None, excluded=None):
             assert executable == "wsl:msedge"
             self.free_ports.append(set(excluded))
-            return replacement_port
+            return next(ports)
 
         def launch(self, port, **options):
             self.launches.append((port, options))
             if len(self.launches) == 1:
                 raise edgemcp_launcher.BrowserPortOccupied("occupied")
+            self.browser_id = "11111111-1111-4111-8111-111111111111"
             return {
                 "started": True,
                 "already_running": False,
@@ -293,13 +299,13 @@ def test_launch_relocates_after_port_collision_with_saved_browser_state(
         {"enabled": True, "headless": False, "cdp_port": 0, "executable": executable},
         launcher=launcher,
     )
-    remote._write_state(first_port, old_browser_id)
+    remote._write_state(saved_port)
 
-    result = remote.launch()
+    result = remote.launch("saved-collision")
 
     assert result["running"] is True
     assert [port for port, _options in launcher.launches] == [first_port, replacement_port]
-    assert launcher.launches[0][1]["expected_browser_id"] == old_browser_id
+    assert launcher.launches[0][1]["expected_browser_id"] is None
     assert launcher.launches[1][1]["expected_browser_id"] is None
     assert json.loads(remote.state_path.read_text()) == {
         "version": 1,
@@ -307,7 +313,9 @@ def test_launch_relocates_after_port_collision_with_saved_browser_state(
         "browser_id": "11111111-1111-4111-8111-111111111111",
     }
     if executable == "wsl:msedge":
-        assert launcher.free_ports == [{first_port}]
+        assert launcher.free_ports == [{saved_port}, {first_port}]
+    assert remote.launch("saved-collision") == result
+    assert len(launcher.launches) == 2
 
 
 def test_wsl_selects_windows_port_before_first_launch(tmp_path):
@@ -423,9 +431,7 @@ def test_fresh_launch_stops_after_five_occupied_candidates(tmp_path, monkeypatch
     with pytest.raises(BrowserError, match="occupied 42005") as caught:
         remote.launch()
 
-    assert [port for port, _options in launcher.launches] == [
-        42001, 42002, 42003, 42004, 42005
-    ]
+    assert [port for port, _options in launcher.launches] == [42001, 42002, 42003, 42004, 42005]
     assert caught.value.definite is True
     assert caught.value.started is False
     assert caught.value.code == "port_occupied"
@@ -470,6 +476,225 @@ def test_owned_state_foreign_port_is_refused_without_relocation(harness, monkeyp
 
     assert remote.state_path.read_bytes() == original_state
     assert len(launcher.launches) == 2
+
+
+def test_owned_collision_never_relocates(harness, monkeypatch):
+    remote, launcher, _ = harness
+    remote.launch()
+    saved = remote.state_path.read_bytes()
+    port = remote._read_port()
+    monkeypatch.setattr(remote, "_new_port", lambda *args: pytest.fail("owned port moved"))
+    assert remote._port() == port
+
+    def occupied(*args, **kwargs):
+        assert args == (port,)
+        assert kwargs["expected_browser_id"] == launcher.browser_id
+        raise edgemcp_launcher.BrowserPortOccupied("owned port occupied")
+
+    monkeypatch.setattr(launcher, "launch", occupied)
+    with pytest.raises(BrowserError, match="owned port occupied"):
+        remote.launch()
+    assert remote.state_path.read_bytes() == saved
+
+
+def test_remove_force_after_graceful_failure_passes_exact_proof(harness, monkeypatch):
+    remote, launcher, _ = harness
+    saved_proof = {"pid": 123, "birth": "456", "exe": "/browser", "session": "owned-session"}
+    launcher.process_identity = lambda port, profile: saved_proof
+    remote.launch()
+    state = remote._read_state()
+    marker = remote.profile / "keep.txt"
+    marker.write_text("profile data")
+    events = []
+    physical = "alive"
+
+    def process_state(*args):
+        assert args == (state["port"], remote.profile, saved_proof)
+        return physical
+
+    def stop(port, browser_id, timeout=5):
+        events.append(("graceful", port, browser_id, timeout))
+        raise RuntimeError("graceful close failed")
+
+    def force(*args):
+        nonlocal physical
+        assert args == (state["port"], remote.profile, saved_proof)
+        events.append(("force", args))
+        physical = "gone"
+        launcher.version = None
+
+    monkeypatch.setattr(launcher, "process_state", process_state, raising=False)
+    monkeypatch.setattr(launcher, "stop_browser", stop)
+    monkeypatch.setattr(launcher, "force_stop", force, raising=False)
+    assert remote.remove("force-request", force=True) == {"running": False, "forced": True}
+    assert events == [
+        ("graceful", state["port"], state["browser_id"], 5),
+        ("force", (state["port"], remote.profile, saved_proof)),
+    ]
+    assert marker.read_text() == "profile data"
+    assert remote._read_state() == state
+
+
+def test_remove_foreign_force_refusal_retains_profile_and_state(harness, monkeypatch):
+    remote, launcher, _ = harness
+    remote.launch()
+    state = remote._read_state()
+    saved = remote.state_path.read_bytes()
+    marker = remote.profile / "keep.txt"
+    marker.write_text("profile data")
+    launcher.browser_id = "33333333-3333-4333-8333-333333333333"
+    monkeypatch.setattr(launcher, "process_state", lambda *args: "unknown", raising=False)
+    calls = []
+
+    def refuse(*args):
+        calls.append(args)
+        raise RuntimeError("Foreign process; refuse force")
+
+    monkeypatch.setattr(launcher, "force_stop", refuse, raising=False)
+    with pytest.raises(BrowserError, match="refuse force"):
+        remote.remove("foreign-force", force=True)
+    assert calls == [(state["port"], remote.profile)]
+    assert launcher.stops == []
+    assert marker.read_text() == "profile data"
+    assert remote.state_path.read_bytes() == saved
+
+
+def test_remove_unknown_without_force_helper_never_kills(harness, monkeypatch):
+    remote, launcher, _ = harness
+    remote.launch()
+    saved = remote.state_path.read_bytes()
+    launcher.version = None
+    monkeypatch.setattr(launcher, "process_state", lambda *args: "unknown", raising=False)
+    monkeypatch.setattr(os, "kill", lambda *args: pytest.fail("unsafe PID kill"))
+    with pytest.raises(BrowserError, match="verification is unavailable"):
+        remote.remove("unknown-force", force=True)
+    assert launcher.stops == []
+    assert remote.profile.is_dir()
+    assert remote.state_path.read_bytes() == saved
+
+
+def test_remove_gone_pending_launch_succeeds_without_force(harness, monkeypatch):
+    remote, launcher, _ = harness
+    remote._port()
+    saved = remote.state_path.read_bytes()
+    assert remote._read_state()["browser_id"] is None
+    monkeypatch.setattr(launcher, "process_state", lambda *args: "gone", raising=False)
+    monkeypatch.setattr(
+        launcher, "force_stop", lambda *args: pytest.fail("unexpected force"), raising=False
+    )
+    assert remote.remove("gone-pending") == {"running": False}
+    assert launcher.stops == launcher.launches == []
+    assert launcher.probes == [remote._read_state()["port"]]
+    assert remote.profile.is_dir()
+    assert remote.state_path.read_bytes() == saved
+
+
+def test_remove_dead_wrapper_live_owned_endpoint_closes_gracefully(harness, monkeypatch):
+    remote, launcher, _ = harness
+    remote.launch()
+    state = remote._read_state()
+    monkeypatch.setattr(launcher, "process_state", lambda *args: "gone", raising=False)
+    assert remote.remove("dead-wrapper") == {"running": False, "stopped": True}
+    assert launcher.stops == [(state["port"], state["browser_id"], 5)]
+    assert launcher.version is None
+
+
+@pytest.mark.parametrize("force, initial_proof", [(False, "gone"), (False, "unknown"), (True, "alive")])
+def test_remove_wrapper_gone_owned_endpoint_survives_close(harness, monkeypatch, force, initial_proof):
+    remote, launcher, _ = harness
+    remote.launch()
+    saved = remote.state_path.read_bytes()
+    physical = initial_proof
+    calls = []
+
+    def stop(*args, **kwargs):
+        calls.append("graceful")
+        if force:
+            raise RuntimeError("graceful close failed")
+        return {"running": False, "stopped": True}
+
+    def kill_wrapper(*args):
+        nonlocal physical
+        calls.append("force-wrapper")
+        physical = "gone"
+
+    monkeypatch.setattr(launcher, "process_state", lambda *args: physical, raising=False)
+    monkeypatch.setattr(launcher, "stop_browser", stop)
+    monkeypatch.setattr(launcher, "force_stop", kill_wrapper, raising=False)
+    monkeypatch.setattr(os, "kill", lambda *args: pytest.fail("unexpected process kill"))
+    with pytest.raises(BrowserError, match="exit could not be confirmed; entry retained"):
+        remote.remove("surviving-delegate", force=force)
+    assert calls == (["graceful", "force-wrapper"] if force else ["graceful"])
+    assert launcher.version is not None
+    assert remote.state_path.read_bytes() == saved
+
+
+def test_remove_dead_wrapper_foreign_listener_is_not_stopped(harness, monkeypatch):
+    remote, launcher, _ = harness
+    remote.launch()
+    launcher.browser_id = "33333333-3333-4333-8333-333333333333"
+    monkeypatch.setattr(launcher, "process_state", lambda *args: "gone", raising=False)
+    monkeypatch.setattr(launcher, "stop_browser", lambda *args, **kwargs: pytest.fail("foreign close"))
+    monkeypatch.setattr(launcher, "force_stop", lambda *args: pytest.fail("foreign kill"), raising=False)
+    assert remote.remove("foreign-after-wrapper", force=True) == {"running": False}
+    assert launcher.version is not None
+
+
+@pytest.mark.parametrize("probe_error", [False, True])
+def test_remove_dead_wrapper_unknown_endpoint_retains_state(harness, monkeypatch, probe_error):
+    remote, launcher, _ = harness
+    remote._port()
+    saved = remote.state_path.read_bytes()
+    monkeypatch.setattr(launcher, "process_state", lambda *args: "gone", raising=False)
+    if probe_error:
+        def fail_probe(*args):
+            raise OSError("CDP probe failed")
+        monkeypatch.setattr(launcher, "probe_identity", fail_probe)
+    else:
+        launcher.version = "Chromium/Unknown"
+        launcher.browser_id = "33333333-3333-4333-8333-333333333333"
+    with pytest.raises(BrowserError):
+        remote.remove("unknown-endpoint")
+    assert launcher.stops == []
+    assert remote.state_path.read_bytes() == saved
+
+
+@pytest.mark.parametrize("after_close", [False, True])
+def test_remove_dead_wrapper_probe_error_retains_owned_state(harness, monkeypatch, after_close):
+    remote, launcher, _ = harness
+    remote.launch()
+    saved = remote.state_path.read_bytes()
+    probe = launcher.probe_identity
+    stop = launcher.stop_browser
+    closed = False
+
+    def probe_identity(*args):
+        if not after_close or closed:
+            raise RuntimeError("CDP identity unavailable")
+        return probe(*args)
+
+    def stop_browser(*args, **kwargs):
+        nonlocal closed
+        result = stop(*args, **kwargs)
+        closed = True
+        return result
+
+    monkeypatch.setattr(launcher, "process_state", lambda *args: "gone", raising=False)
+    monkeypatch.setattr(launcher, "probe_identity", probe_identity)
+    monkeypatch.setattr(launcher, "stop_browser", stop_browser)
+    with pytest.raises(BrowserError):
+        remote.remove("probe-error")
+    assert len(launcher.stops) == int(after_close)
+    assert remote.state_path.read_bytes() == saved
+
+
+@pytest.mark.parametrize("physical", ["unknown", "gone"])
+def test_remove_verified_cdp_close_succeeds(harness, monkeypatch, physical):
+    remote, launcher, _ = harness
+    remote.launch()
+    monkeypatch.setattr(launcher, "process_state", lambda *args: physical, raising=False)
+    assert remote.remove("verified-close") == {"running": False, "stopped": True}
+    assert len(launcher.stops) == 1
 
 
 def test_actual_edgemcp_adapter_tabs_selection_screenshot_and_input(harness):
@@ -709,7 +934,12 @@ def test_launcher_keeps_one_attempt_and_accepts_chromium(tmp_path, monkeypatch):
     assert f"--user-data-dir={profile.resolve()}" in command
     assert "--headless=new" in command
     if "ANDROID_ROOT" in os.environ and sys.platform != "win32":
-        for flag in ("--single-process", "--no-zygote", "--disable-gpu", "--disable-gpu-compositing"):
+        for flag in (
+            "--single-process",
+            "--no-zygote",
+            "--disable-gpu",
+            "--disable-gpu-compositing",
+        ):
             assert flag in command
     else:
         assert "--single-process" not in command

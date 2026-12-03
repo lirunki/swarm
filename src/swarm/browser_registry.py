@@ -333,7 +333,7 @@ class BrowserRegistry:
             if any(
                 receipt["status"] == "pending"
                 and (
-                    receipt["action"] not in {"launch", "stop"}
+                    receipt["action"] not in {"launch", "stop", "remove"}
                     or receipt["browser_id"] not in managed_ids
                 )
                 for receipt in clean_receipts
@@ -839,6 +839,9 @@ class BrowserRegistry:
         try:
             manager = self._manager(record)
             with self._manager_lock(record["id"]):
+                with self._lock():
+                    current = self._read()
+                    self._find(current, record["id"])
                 manager.launch(request["request_id"])
         except (BrowserError, RuntimeError, ValueError, OSError) as exc:
             if getattr(exc, "definite", False):
@@ -955,82 +958,82 @@ class BrowserRegistry:
         return self._operation_result(state, browser_id)
 
     def stop(self, body: Any) -> dict[str, Any]:
-        fields = {"revision", "request_id", "id"}
-        with self._lock():
-            state, request, payload_hash, receipt = self._begin(body, fields, "stop")
-            if receipt is not None:
-                replay = (state, receipt)
-                record = None
-            else:
-                browser_id = self._canonical_uuid(request["id"], "id")
-                record = self._find(state, browser_id)
-                if record["kind"] != "managed":
-                    raise BrowserRegistryConflict("External browser instances cannot be stopped")
-                if self._pending_for(state, browser_id):
-                    raise BrowserRegistryConflict("Browser has an uncertain lifecycle operation")
-                receipt = {
-                    "request_id": request["request_id"],
-                    "payload_hash": payload_hash,
-                    "status": "pending",
-                    "action": "stop",
-                    "browser_id": browser_id,
-                    "revision": None,
-                }
-                self._append_receipt(state, receipt)
-                self._write(state)
-                replay = None
-        if replay is not None:
-            return self._replay_or_recover(*replay)
-        assert record is not None
-        try:
-            manager = self._manager(record)
-            with self._manager_lock(record["id"]):
-                manager.stop(request["request_id"])
-        except (BrowserError, RuntimeError, ValueError, OSError) as exc:
-            raise self._uncertain(request["request_id"]) from exc
-        return self._operation_result(self._finalize_pending(receipt, record), record["id"])
+        """Compatibility alias: Stop now means stop and unregister."""
+        return self.remove(body)
 
     def remove(self, body: Any) -> dict[str, Any]:
         fields = {"revision", "request_id", "id"}
+        if isinstance(body, dict) and "force" in body:
+            if type(body["force"]) is not bool:
+                raise BrowserRegistryError("force must be a boolean")
+            fields.add("force")
         with self._lock():
             state, request, payload_hash, receipt = self._begin(body, fields, "remove")
-            if receipt is not None:
+            if receipt is not None and receipt["status"] == "completed":
                 replay = (state, receipt["browser_id"])
                 record = None
             else:
                 replay = None
                 browser_id = self._canonical_uuid(request["id"], "id")
                 record = dict(self._find(state, browser_id))
-                if self._pending_for(state, browser_id):
-                    raise BrowserRegistryConflict("Browser has an uncertain lifecycle operation")
+                if request.get("force") and record["kind"] != "managed":
+                    raise BrowserRegistryConflict("Force is allowed only for managed browsers")
         if replay is not None:
             return self._operation_result(*replay)
         assert record is not None
-        if record["kind"] == "managed":
-            status, _port = self._managed_status(record)
-            if status["running"]:
-                raise BrowserRegistryConflict("Stop the managed browser before removing it")
+        self._manager(record)
+        with self._manager_lock(browser_id):
+            # Revalidate after waiting, before any physical side effect.
+            with self._lock():
+                current = self._with_legacy(self._read(), persist=True)
+                if self._find(current, browser_id) != record:
+                    raise BrowserRegistryConflict("Browser instance changed before removal")
+                previous = self._existing_receipt(current, request, payload_hash, "remove")
+                if previous is None and current["revision"] != request["revision"]:
+                    raise BrowserRegistryConflict("Browser registry revision is stale")
+                if previous is None and record["kind"] == "managed":
+                    self._append_receipt(
+                        current,
+                        {
+                            "request_id": request["request_id"],
+                            "payload_hash": payload_hash,
+                            "status": "pending",
+                            "action": "remove",
+                            "browser_id": browser_id,
+                            "revision": None,
+                        },
+                    )
+                    self._write(current)
+            if record["kind"] == "managed":
+                self._manager(record).remove(
+                    request["request_id"], force=request.get("force", False)
+                )
+            return self._finish_remove(record, request, payload_hash)
+
+    def _finish_remove(self, record, request, payload_hash):
+        browser_id = record["id"]
         with self._lock():
             state = self._with_legacy(self._read(), persist=True)
             receipt = self._existing_receipt(state, request, payload_hash, "remove")
-            if receipt is not None:
+            if receipt is not None and receipt["status"] == "completed":
                 removed_now = False
                 browser_id = receipt["browser_id"]
             else:
-                if request["revision"] != state["revision"]:
-                    raise BrowserRegistryConflict("Browser registry revision is stale")
                 if self._find(state, browser_id) != record:
                     raise BrowserRegistryConflict("Browser instance changed before removal")
-                if self._pending_for(state, browser_id):
-                    raise BrowserRegistryConflict("Browser has an uncertain lifecycle operation")
+                for pending in state["receipts"]:
+                    if pending["browser_id"] == browser_id and pending["status"] == "pending":
+                        pending["status"] = "completed"
+                        pending["revision"] = state["revision"] + 1
                 state["browsers"] = [item for item in state["browsers"] if item["id"] != browser_id]
                 state["revision"] += 1
-                self._append_receipt(
-                    state,
-                    self._completed_receipt(
-                        request, payload_hash, "remove", browser_id, state["revision"]
-                    ),
-                )
+                if receipt is None:
+                    self._append_receipt(
+                        state,
+                        self._completed_receipt(
+                            request, payload_hash, "remove", browser_id, state["revision"]
+                        ),
+                    )
                 self._write(state)
                 removed_now = True
         if removed_now:

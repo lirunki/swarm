@@ -134,7 +134,7 @@ def test_list_and_all_lifecycle_routes_dispatch_exact_bodies(tmp_path):
         ("launch", bodies["launch"]),
         ("add_existing", bodies["add"]),
         ("rename", bodies["rename"]),
-        ("stop", bodies["stop"]),
+        ("remove", bodies["stop"]),
         ("remove", bodies["remove"]),
     ]
     assert fake.close_calls == 1

@@ -154,18 +154,21 @@ try {
             $signature.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') {
             return $false
         }
-        $quoted = '--user-data-dir="' + $profile + '"'
-        $plain = '--user-data-dir=' + $profile
-        return $item.CommandLine.Contains($quoted) -or $item.CommandLine.Contains($plain)
+        $escaped = [regex]::Escape($profile)
+        $argument = '(?:^|\s)--user-data-dir=(?:"' + $escaped + '"|' + $escaped + ')(?=\s|$)'
+        return $item.CommandLine -match $argument
     }
 
     $launchAlive = $false
     if ($pidValue -gt 0 -and $birthValue -gt 0) {
-        try {
-            $candidate = Get-Process -Id $pidValue -ErrorAction Stop
+        $candidate = Get-Process -Id $pidValue -ErrorAction SilentlyContinue
+        if ($candidate) {
             $ticks = $candidate.StartTime.ToUniversalTime().Ticks
-            $launchAlive = ($ticks -eq $birthValue) -and (Test-OwnedEdge $pidValue)
-        } catch { $launchAlive = $false }
+            if ($ticks -eq $birthValue) {
+                if (-not (Test-OwnedEdge $pidValue)) { throw 'ownership unknown' }
+                $launchAlive = $true
+            }
+        }
     }
 
     $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop)
@@ -189,6 +192,19 @@ try {
     @{ state = 'unknown'; pid = $null; birth = $null } | ConvertTo-Json -Compress
 }
 """.strip()
+
+
+# Fixed script: all identity checks and the kill occur in the same invocation.
+_FORCE_SCRIPT = _INSPECT_SCRIPT.replace(
+    "@{ state = 'owned'; pid = $ownerPid; birth = $ownerBirth }",
+    """if ($pidValue -le 0 -or $birthValue -le 0 -or
+                $ownerPid -ne $pidValue -or $ownerBirth -ne $birthValue) { throw 'identity changed' }
+            $target = Get-Process -Id $ownerPid -ErrorAction Stop
+            if ($target.StartTime.ToUniversalTime().Ticks -ne $birthValue -or
+                -not (Test-OwnedEdge $ownerPid)) { throw 'identity changed' }
+            $target | Stop-Process -Force -ErrorAction Stop
+            @{ state = 'owned'; pid = $ownerPid; birth = $ownerBirth }""",
+)
 
 
 def _encoded(script: str) -> str:
@@ -298,7 +314,9 @@ def _bridge_environment(values: dict[str, str]) -> dict[str, str]:
     return env
 
 
-def _inspect(port: int, tag: str, pid: int = 0, birth: int = 0) -> dict[str, Any]:
+def _inspect(
+    port: int, tag: str, pid: int = 0, birth: int = 0, *, stop: bool = False
+) -> dict[str, Any]:
     powershell = powershell_executable()
     if powershell is None:
         return {"state": "unknown", "pid": None, "birth": None}
@@ -312,7 +330,7 @@ def _inspect(port: int, tag: str, pid: int = 0, birth: int = 0) -> dict[str, Any
     )
     try:
         completed = subprocess.run(
-            _command(powershell, _INSPECT_SCRIPT),
+            _command(powershell, _FORCE_SCRIPT if stop else _INSPECT_SCRIPT),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             shell=False,
@@ -366,6 +384,20 @@ class WindowsEdgeHandle:
     def poll(self) -> int | None:
         """Return 0 only when both the exact process and owned listener are gone."""
         return 0 if self._identity()["state"] == "gone" else None
+
+    def force_stop(self) -> None:
+        """Force only the exact signed, dedicated listener with saved birth proof."""
+        result = _inspect(self.port, self.tag, self.pid, self.birth, stop=True)
+        if result["state"] not in {"owned", "gone"}:
+            raise RuntimeError(
+                "Windows process ownership could not be verified; no process was killed"
+            )
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if self._identity(force=True)["state"] == "gone":
+                return
+            time.sleep(0.1)
+        raise RuntimeError("Windows Edge exit is unconfirmed; registry entry retained")
 
     def owns_port(self) -> bool | None:
         """Prove this profile owns the Windows listener; never infer ownership."""
@@ -476,9 +508,7 @@ def launch(
                     if result["error"] == "The requested Windows loopback port is occupied"
                     else "preflight_failed"
                 )
-                raise WslEdgeLaunchError(
-                    result["error"], started=False, definite=True, code=code
-                )
+                raise WslEdgeLaunchError(result["error"], started=False, definite=True, code=code)
             raise WslEdgeLaunchError(
                 "Windows Edge launch bridge failed after launch may have started",
                 started=True,

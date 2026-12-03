@@ -639,7 +639,7 @@ def create_app(
             "launch": "launch",
             "add": "add_existing",
             "rename": "rename",
-            "stop": "stop",
+            "stop": "remove",  # Compatibility alias: Stop now unregisters too.
             "remove": "remove",
         }
         method = methods.get(action)
