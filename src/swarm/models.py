@@ -188,6 +188,7 @@ class CreateAgent(BaseModel):
     folder: str = Field(min_length=1)
     repository: str = ""
     branch: str = ""
+    create_folder: bool = False
     create_worktree: bool = False
     automatic_worktree_path: bool = False
     worktree_parent: str = Field(default="", max_length=4096)
@@ -205,6 +206,8 @@ class CreateAgent(BaseModel):
 
     @model_validator(mode="after")
     def worktree_requirements(self) -> CreateAgent:
+        if self.create_folder and self.create_worktree:
+            raise ValueError("create_folder cannot be combined with create_worktree")
         if self.worktree_parent.strip() and not (
             self.create_worktree and self.automatic_worktree_path
         ):

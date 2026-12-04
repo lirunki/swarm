@@ -34,8 +34,8 @@
   <script defer src="/static/tab-preferences.js?v=browser-unified-remove-1"></script>
   <script defer src="/static/agent-archives.js?v=tasks-1"></script>
   <script defer src="/static/bulk-agent-archive.js?v=tasks-1"></script>
-  <script defer src="/static/tasks.js?v=tasks-2"></script>
-  <script defer src="/static/app.js?v=tasks-1"></script>
+  <script defer src="/static/tasks.js?v=tasks-3"></script>
+  <script defer src="/static/app.js?v=tasks-3"></script>
 </head>
 <body>
   <aside id="auth-required" class="auth-required" role="status" hidden>
@@ -314,9 +314,11 @@
     <form id="task-editor-form">
       <header class="dialog-head"><h2 id="task-editor-title">Task</h2><button type="button" class="icon-button" data-close aria-label="Close Task editor">×</button></header>
       <label>Name<input name="name" required></label>
-      <p class="hint">Use <code>{paramName}</code> for a required parameter or <code>{paramName:defaultvalue}</code> for one with a default, in any field below.</p>
+      <p class="hint">Use <code>{paramName}</code> for a required parameter or <code>{paramName:defaultvalue}</code> for one with a default, in the text fields below.</p>
+      <label>Agent name template <span class="hint">optional</span><input name="agent_name" maxlength="240"></label>
       <label>Goal<textarea name="prompt" rows="3"></textarea></label>
       <label>Working folder<input name="folder" spellcheck="false"></label>
+      <label class="checkbox"><input name="create_folder" type="checkbox">Create the working folder if missing</label>
       <label>Input files <span class="hint">one server path per line</span><textarea name="input_files" rows="2" spellcheck="false"></textarea></label>
       <label>Agent cleanup prompt<textarea name="cleanup_prompt" rows="3"></textarea></label>
       <p class="form-error" role="alert"></p>
@@ -343,9 +345,10 @@
       <label>Name<input name="name" required maxlength="120" placeholder="e.g. API engineer"></label>
       <label>Goal<textarea name="goal" required rows="3" placeholder="What does success look like?"></textarea></label>
       <label>Working folder
-        <span class="picker-row"><select name="folder" required><option value="">Loading folders…</option></select><button id="browse-folder" type="button">Browse…</button></span>
+        <span class="picker-row"><select name="folder" required><option value="">Loading folders…</option></select><button id="browse-folder" type="button">Browse…</button><button id="enter-folder-path" type="button">Enter path…</button></span>
       </label>
       <p id="folder-selection-hint" class="hint picker-hint">Choose a folder used by an existing agent, or browse folders visible to the Swarm server.</p>
+      <label class="checkbox"><input name="create_folder" type="checkbox">Create the working folder if missing</label>
       <label class="checkbox"><input name="create_worktree" type="checkbox">Create a sibling Git worktree from this folder</label>
       <div id="worktree-create-fields" hidden>
         <div class="worktree-location-row"><label>New branch<input name="branch" placeholder="swarm/my-feature" spellcheck="false"></label><label>Worktree parent folder (optional)<input name="worktree_parent" placeholder="Default: beside the seed folder" maxlength="4096" spellcheck="false"></label></div>

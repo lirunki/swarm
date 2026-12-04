@@ -114,6 +114,23 @@ def test_bundled_task_is_viewable_but_not_editable(tasks_page):
     expect(editor.locator("#task-delete")).to_be_hidden()
 
 
+def test_bundled_bot_prefills_name_and_creatable_workspace(tasks_page):
+    page, _ = tasks_page
+    page.get_by_role("button", name="Add", exact=True).click()
+    page.get_by_role("menuitem", name="New agent").click()
+    create = page.locator("#create-dialog")
+    create.locator("#create-task").select_option(label="Long-lived Bot")
+    expect(create.locator('[name="name"]')).to_have_value("New Bot")
+    expect(create.locator('[name="folder"]')).to_have_value("~/swarm-bots/New Bot")
+    expect(create.locator('[name="create_folder"]')).to_be_checked()
+    create.locator("#create-task-parameters").click()
+    dialog = page.locator("#task-parameters-dialog")
+    dialog.locator('[name="botName"]').fill("My Bot")
+    dialog.get_by_role("button", name="Apply parameters").click()
+    expect(create.locator('[name="name"]')).to_have_value("My Bot")
+    expect(create.locator('[name="folder"]')).to_have_value("~/swarm-bots/My Bot")
+
+
 @pytest.mark.parametrize("required", [False, True], ids=["all-defaults", "required-and-default"])
 def test_task_parameters_and_agent_create_payload(tasks_page, tmp_path, required):
     page, api = tasks_page

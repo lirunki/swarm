@@ -87,11 +87,14 @@ def test_bundled_bot_is_searchable_renderable_and_not_writable(tmp_path):
             "botName",
             "soul",
             "agentSeed",
-            "workspace",
         ]
+        assert bot["parameters"][0]["default"] == "New Bot"
+        defaults = client.post(BOT_PATH + "/render", json={"values": {}}).json()
+        assert defaults["agent_name"] == "New Bot" and defaults["create_folder"] is True
+        assert defaults["folder"] == "~/swarm-bots/New Bot"
         data = client.post(BOT_PATH + "/render", json={"values": {"botName": "Atlas"}}).json()
         assert "You are Atlas" in data["prompt"] and "AGENTS.override.md" in data["prompt"]
-        assert data["folder"] == "~/swarm-bots/atlas"
+        assert data["agent_name"] == "Atlas" and data["folder"] == "~/swarm-bots/Atlas"
         assert client.patch(BOT_PATH, json={"name": "Overwrite"}).status_code == 409
         assert client.delete(BOT_PATH).status_code == 409
         assert client.get(BOT_PATH).json() == bot

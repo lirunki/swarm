@@ -403,6 +403,20 @@ class Worker:
             repository = str(common.parent if common.name == ".git" else common)
             worktree = str(folder)
         else:
+            if not folder.is_dir() and request.create_folder:
+                if folder.exists():
+                    raise ValueError(f"Working folder is not a directory: {folder}")
+                if folder.is_relative_to(local_path(self.store.home)):
+                    raise ValueError("Cannot create a working folder inside the Swarm registry")
+                self.stage("Creating working folder…")
+                # Create missing parents and the workspace privately without changing existing directories.
+                missing = [folder]
+                for parent in folder.parents:
+                    if parent.exists():
+                        break
+                    missing.append(parent)
+                for directory in reversed(missing):
+                    directory.mkdir(mode=0o700, exist_ok=True)
             if not folder.is_dir():
                 raise ValueError(f"Working folder does not exist: {folder}")
             from .controller import git_metadata

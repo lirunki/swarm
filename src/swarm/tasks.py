@@ -17,7 +17,7 @@ MAX_TASK_RENDER = 512 * 1024
 MAX_TASK_STORE = 8 * 1024 * 1024
 BUNDLED_DIR = Path(__file__).with_name("task-definitions")
 TOKEN = re.compile(r"(?<!\{)\{([A-Za-z_][A-Za-z0-9_]*)(?::([^{}\r\n]*))?\}(?!\})")
-FIELDS = {"name", "prompt", "folder", "input_files", "cleanup_prompt"}
+FIELDS = {"name", "prompt", "folder", "input_files", "cleanup_prompt", "create_folder", "agent_name"}
 
 
 class TaskNotFound(LookupError):
@@ -55,6 +55,9 @@ def _normalize(body: dict) -> dict:
     if not isinstance(files, list):
         raise ValueError("input_files must be an array of path strings")
     cleanup = body.get("cleanup_prompt")
+    create_folder = body.get("create_folder", False)
+    if not isinstance(create_folder, bool):
+        raise ValueError("create_folder must be a boolean")
     task = {
         "name": _text(body.get("name"), "name").strip(),
         "prompt": _text(body.get("prompt", ""), "prompt", nonblank=False),
@@ -64,6 +67,10 @@ def _normalize(body: dict) -> dict:
         if cleanup is None
         else _text(cleanup, "cleanup_prompt", nonblank=False),
     }
+    if "agent_name" in body:
+        task["agent_name"] = _text(body["agent_name"], "agent_name", nonblank=False)
+    if create_folder:
+        task["create_folder"] = True
     if len(_json(task)) > MAX_TASK_BODY:
         raise ValueError("Task definition is too large")
     _parameters(task)  # Reject conflicts before saving the definition.
@@ -74,6 +81,8 @@ def _template_fields(task: dict) -> Iterator[str]:
     yield task["prompt"]
     yield task["folder"]
     yield from task["input_files"]
+    if task.get("agent_name"):
+        yield task["agent_name"]
     if task["cleanup_prompt"] is not None:
         yield task["cleanup_prompt"]
 
@@ -258,8 +267,8 @@ class Tasks:
                 raise ValueError("Rendered task is too large")
             return replacements[key]
 
-        for field in ("prompt", "folder", "cleanup_prompt"):
-            if task[field] is not None:
+        for field in ("prompt", "folder", "cleanup_prompt", "agent_name"):
+            if task.get(field) is not None:
                 task[field] = TOKEN.sub(substitute, task[field])
         task["input_files"] = [TOKEN.sub(substitute, path) for path in task["input_files"]]
         if len(_json(task)) > MAX_TASK_RENDER:

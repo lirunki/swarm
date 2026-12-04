@@ -32,7 +32,7 @@ globalThis.SwarmTasks = class {
   }
 
   static paths(text) { return text.split(/\r?\n/).map(line => line.trim()).filter(Boolean); }
-  static fields = ['name', 'goal', 'folder', 'input_files', 'cleanup_prompt'];
+  static fields = ['name', 'goal', 'folder', 'input_files', 'cleanup_prompt', 'create_folder'];
   error(dialog, message = '') { dialog.querySelector('.form-error').textContent = message; }
   hint(message = '') { this.status.textContent = message; this.status.hidden = !message; }
   clearPendingError() {
@@ -68,12 +68,14 @@ globalThis.SwarmTasks = class {
     const submit = this.editorForm.querySelector('[type=submit]');
     submit.hidden = readOnly; submit.disabled = readOnly;
     this.delete.hidden = !task || readOnly; this.delete.disabled = readOnly;
-    for (const field of ['name', 'prompt', 'folder', 'input_files', 'cleanup_prompt']) {
+    this.editorForm.elements.create_folder.checked = task?.create_folder === true;
+    this.editorForm.elements.create_folder.disabled = readOnly;
+    for (const field of ['name', 'agent_name', 'prompt', 'folder', 'input_files', 'cleanup_prompt']) {
       this.editorForm.elements[field].readOnly = readOnly;
     }
     document.getElementById('task-editor-title').textContent = readOnly ? 'Bundled Task (read only)' : task ? 'Edit Task' : 'Add Task';
     if (task) {
-      for (const field of ['name', 'prompt', 'folder', 'cleanup_prompt']) this.editorForm.elements[field].value = task[field] ?? '';
+      for (const field of ['name', 'agent_name', 'prompt', 'folder', 'cleanup_prompt']) this.editorForm.elements[field].value = task[field] ?? '';
       this.editorForm.elements.input_files.value = task.input_files.join('\n');
     }
     this.showDialog('#task-editor-dialog');
@@ -86,6 +88,7 @@ globalThis.SwarmTasks = class {
     if (submit.disabled || task?.read_only || (remove && !task)) return;
     const body = Object.fromEntries(new FormData(this.editorForm));
     body.input_files = SwarmTasks.paths(body.input_files); body.cleanup_prompt ||= null;
+    body.create_folder = this.editorForm.elements.create_folder.checked;
     submit.disabled = true; this.delete.disabled = true; this.error(this.editor);
     try {
       await this.api(task ? `/api/tasks/${task.id}` : '/api/tasks', remove ? 'DELETE' : task ? 'PATCH' : 'POST', remove ? undefined : body);
@@ -120,16 +123,22 @@ globalThis.SwarmTasks = class {
 
   fill(task, preserveEdits, onlyDefined = false) {
     const name = this.createForm.elements.name;
-    const values = task ? {name: task.name.length <= name.maxLength ? task.name : (this.last.name ?? ''),
-      goal: task.prompt, folder: task.folder, input_files: task.input_files.join('\n'), cleanup_prompt: task.cleanup_prompt ?? ''} : {};
+    const agentName = task ? (task.agent_name || task.name) : '';
+    const values = task ? {name: agentName.length <= name.maxLength ? agentName : '',
+      goal: task.prompt, folder: task.folder, input_files: task.input_files.join('\n'),
+      cleanup_prompt: task.cleanup_prompt ?? '', create_folder: task.create_folder || undefined} : {};
     for (const field of SwarmTasks.fields) {
       const input = this.createForm.elements[field];
-      if (preserveEdits && (!Object.hasOwn(this.last, field) || input.value !== this.last[field])) continue;
-      if (onlyDefined && (!values[field] || (field === 'name' && input.value))) continue;
-      if (!Object.hasOwn(this.base, field)) this.base[field] = input.value;
+      const isCheckbox = input.type === 'checkbox';
+      const current = isCheckbox ? input.checked : input.value;
+      if (preserveEdits && (!Object.hasOwn(this.last, field) || current !== this.last[field])) continue;
+      if (onlyDefined && (!values[field] || (field === 'name' && current))) continue;
+      if (!Object.hasOwn(this.base, field)) this.base[field] = current;
       const value = values[field] ?? this.base[field];
-      if (field === 'folder') this.setFolder(value); else input.value = value;
-      this.last[field] = input.value;
+      if (isCheckbox) input.checked = value;
+      else if (field === 'folder') this.setFolder(value);
+      else input.value = value;
+      this.last[field] = isCheckbox ? input.checked : input.value;
     }
   }
 

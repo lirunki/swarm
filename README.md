@@ -516,8 +516,11 @@ conservatively blocks while any native Pi has an unknown working folder.
   Bot**. Bundled definitions live in `src/swarm/task-definitions/` (one JSON file
   per Task, with a stable UUID `id` and the usual Task fields); runtime Tasks
   remain in `$SWARM_HOME/tasks.json`. To launch Long-lived Bot, select it, set
-  `botName` and any other overrides, then enter the agent Name. Its workspace
-  must already exist on the selected Swarm; use a different folder per bot.
+  `botName` if you want to override **New Bot**, and apply any other overrides.
+  The bot name also fills the agent Name and `~/swarm-bots/{botName}`. The
+  template enables **Create the working folder if missing**; use a different
+  name or folder per bot. For other agents, use **Enter path…** and enable this
+  option explicitly to create a missing server-local working folder.
   Only the Task name is required when saving a definition. In **New agent**, select a Task to prefill the goal,
   working folder, input file paths, and cleanup prompt. You can override any
   prefilled field; launching an agent does not change the Task. In any template

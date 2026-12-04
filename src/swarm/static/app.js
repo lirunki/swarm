@@ -1402,6 +1402,7 @@ function rememberWorktreeParentPreference(value, source=activeSwarm) {
 function updateWorktreeCreateFields() {
   const form = $('#create-form'), enabled = form.elements.create_worktree.checked, fields = $('#worktree-create-fields');
   fields.hidden = !enabled; form.elements.branch.required = enabled;
+  form.elements.create_folder.disabled = enabled;
   const destination = siblingWorktreePath(form.elements.folder.value, form.elements.branch.value.trim(), form.elements.worktree_parent.value);
   $('#worktree-destination').textContent = destination || 'Choose a folder and branch';
   $('#folder-selection-hint').textContent = enabled
@@ -1434,6 +1435,11 @@ function openFolderBrowser() {
   showDialog('#folder-dialog'); loadFolderBrowser(selected || null);
 }
 $('#browse-folder').addEventListener('click', openFolderBrowser);
+$('#enter-folder-path').addEventListener('click', () => {
+  const select = $('#create-form').elements.folder;
+  const path = prompt('Working folder on the selected Swarm:', select.value)?.trim();
+  if (path) { addSelectOption(select, path).selected = true; updateWorktreeCreateFields(); }
+});
 $('#folder-parent').addEventListener('click', event => loadFolderBrowser(event.currentTarget.dataset.path));
 $('#select-folder').addEventListener('click', () => {
   if (!folderBrowserPath) return;
@@ -1452,6 +1458,8 @@ $('#create-form').addEventListener('submit', event => {
     tasksController.prepareCreate(data);
     data.create_worktree = form.elements.create_worktree.checked;
     data.automatic_worktree_path = data.create_worktree;
+    if (!data.create_worktree && form.elements.create_folder.checked) data.create_folder = true;
+    else delete data.create_folder;
     if (!data.model) delete data.model;
     if (!data.create_worktree) {delete data.branch;delete data.worktree_parent;}
     else {data.worktree_parent=data.worktree_parent.trim();if(!data.worktree_parent)delete data.worktree_parent;}
