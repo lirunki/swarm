@@ -28,16 +28,17 @@ function fixture({agent = {}, confirmResult = true, response, rejection, swarm =
     localApi: async (...args) => { calls.push(args); if (rejection) throw rejection; return pending || response || {status: 'unchanged', outputs_repaired: 0, original_bytes: 0, preview_bytes: 0}; },
     render: () => renders.push(true), refresh: async () => calls.push(['refresh']),
     toast: (...args) => toasts.push(args), confirm: message => { confirmations.push(message); return confirmResult; },
-    $: selector => selector === '#edit-dialog' ? dialog : selector === '#edit-form' ? {id: 'edit-form'} : selector === '.form-error' ? formError : null,
+    $: selector => ['#edit-dialog', '#session-maintenance-dialog'].includes(selector) ? dialog : selector === '#session-maintenance-form' ? {id: 'session-maintenance-form'} : selector === '.form-error' ? formError : null,
     console,
   });
-  vm.runInContext(predicateSource + '\n' + handlerSource, context);
+  const dialogSource = source.slice(source.indexOf('function maintenanceDialogOpenFor('), source.indexOf('async function startMetaCompaction('));
+  vm.runInContext(predicateSource + '\n' + dialogSource + '\n' + handlerSource, context);
   return {context, base, calls, toasts, confirmations, renders, resolveRequest, dialog, formError};
 }
 
 const evaluate = (fixture, expression) => vm.runInContext(expression, fixture.context);
 
-test('repair is available only in Edit, with styling and versioned assets without changing compact dimensions', () => {
+test('repair is available in Session maintenance, with styling and versioned assets without changing compact dimensions', () => {
   assert.match(html, /<h3 id="tool-output-repair-heading">Oversized tool outputs<\/h3>/);
   assert.match(html, /id="repair-tool-outputs"[^>]*>Fix output limit…<\/button>/);
   assert.doesNotMatch(source, /repair-tool-outputs-card/);

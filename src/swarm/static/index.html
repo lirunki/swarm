@@ -35,7 +35,7 @@
   <script defer src="/static/agent-archives.js?v=tasks-1"></script>
   <script defer src="/static/bulk-agent-archive.js?v=tasks-4"></script>
   <script defer src="/static/tasks.js?v=tasks-3"></script>
-  <script defer src="/static/app.js?v=tmux-submenus-1"></script>
+  <script defer src="/static/app.js?v=session-maintenance-1"></script>
 </head>
 <body>
   <aside id="auth-required" class="auth-required" role="status" hidden>
@@ -432,6 +432,18 @@
       <label>Status<select name="status"><option value="running">Running</option><option value="waiting">Waiting for input</option><option value="dormant">Dormant</option><option value="idle">Idle — turn completed</option><option value="done">Done — goal accomplished</option></select></label>
       <label class="checkbox"><input type="checkbox" name="auto_resume">Allow automatic recovery and scheduled wakes</label>
       <p class="hint">Changing a status only updates the record; it does not start, pause, or stop the process. Use Wake or Stop for process control.</p>
+      <button id="open-session-maintenance" type="button" aria-haspopup="dialog" aria-controls="session-maintenance-dialog">Session maintenance…</button>
+      <p id="agent-cleanup-state" class="hint" role="status" hidden></p>
+      <button id="clear-agent-cleanup" type="button" class="small danger" hidden>Clear cleanup prompt…</button>
+      <p id="forget-explanation" class="hint forget-explanation">Forget stops any remaining Swarm-owned process and removes the card. Saved session history stays in its current location.</p>
+      <p class="form-error" role="alert"></p>
+      <footer class="dialog-footer"><button id="forget-agent" type="button" class="danger forget-agent">Forget agent</button><button type="button" data-close>Cancel</button><button id="save-agent" type="submit" class="primary">Save changes</button></footer>
+    </form>
+  </dialog>
+  <dialog id="session-maintenance-dialog" class="wide-dialog" aria-labelledby="session-maintenance-title" aria-describedby="session-maintenance-agent">
+    <form id="session-maintenance-form" method="dialog">
+      <header class="dialog-head"><h2 id="session-maintenance-title">Session maintenance</h2><button type="button" class="icon-button" data-close aria-label="Close">×</button></header>
+      <p id="session-maintenance-agent" class="hint"></p>
       <section class="meta-compact-section" aria-labelledby="meta-compact-heading">
         <div class="meta-compact-head"><div><h3 id="meta-compact-heading">Meta-compaction</h3><p id="meta-compact-availability" class="hint"></p></div><button id="meta-compact-toggle" type="button">Meta-compact…</button></div>
         <div id="meta-compact-status" class="meta-compact-status" aria-live="polite" hidden>
@@ -488,11 +500,8 @@
           <p id="tool-output-repair-directory-row" hidden>Result directory: <code id="tool-output-repair-directory"></code></p>
         </div>
       </section>
-      <p id="agent-cleanup-state" class="hint" role="status" hidden></p>
-      <button id="clear-agent-cleanup" type="button" class="small danger" hidden>Clear cleanup prompt…</button>
-      <p id="forget-explanation" class="hint forget-explanation">Forget stops any remaining Swarm-owned process and removes the card. Saved session history stays in its current location.</p>
       <p class="form-error" role="alert"></p>
-      <footer class="dialog-footer"><button id="forget-agent" type="button" class="danger forget-agent">Forget agent</button><button type="button" data-close>Cancel</button><button id="save-agent" type="submit" class="primary">Save changes</button></footer>
+      <footer class="dialog-footer"><button type="button" data-close>Back to Edit</button></footer>
     </form>
   </dialog>
   <div id="toast" class="toast" role="status" hidden></div>

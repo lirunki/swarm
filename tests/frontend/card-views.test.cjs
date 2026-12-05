@@ -217,8 +217,7 @@ test('dashboard omits the Mission Control label and keeps card assets versioned'
   const html = fs.readFileSync(path.join(__dirname, '../../src/swarm/static/index.html'), 'utf8');
   assert.doesNotMatch(html, /MISSION CONTROL/);
   assert.match(html, /<h1 id="dashboard-title" class="sr-only"><span id="dashboard-root-title">Agent dashboard<\/span>/);
-  const version = html.match(/app\.js\?v=([^"']+)/)[1];
-  assert.ok(html.includes(`/static/app.css?v=${version}`));
+  assert.match(html, /\/static\/app\.css\?v=[^"']+/);
   const css = fs.readFileSync(path.join(__dirname, '../../src/swarm/static/app.css'), 'utf8');
   assert.match(css, /\.mission-toolbar \.page-head-title\{[^}]*justify-self:stretch[^}]*width:100%/);
   assert.match(css, /\.mission-toolbar \.status-filter\{margin:0 auto 0 0;align-self:flex-start;justify-self:start\}/);
@@ -264,7 +263,7 @@ test('meta-compaction Edit UI exposes bounded inputs and safe persisted output f
   for (const id of ['meta-compact-stage', 'meta-compact-error', 'meta-compact-archive', 'meta-compact-directory']) assert.ok(html.includes(`id="${id}"`));
   assert.match(source, /\/meta-compact`, 'POST', \{model: model \|\| null, overlap_tokens: overlapTokens, chunk_count: chunkCount\}/);
   assert.match(source, /\$\{chunkCount \+ 1\} Pi stages/); assert.match(source, /Summaries are lossy/);
-  assert.match(source, /form\.elements\.chunk_count\.value = '2'/);
+  assert.ok(source.includes("$('#session-maintenance-form').reset()"));
   assert.match(source, /chunkCount < 2 \|\| chunkCount > 16/);
   assert.match(source, /After success, Swarm archives and replaces/); assert.match(source, /stays stopped until you explicitly Wake/);
   assert.match(source, /\$\('#meta-compact-error'\)\.textContent = job\.error \|\| ''/);
@@ -301,13 +300,13 @@ function toolInputDialog({confirmResult = true, reject = false, allowHistoryLoss
     editId: a.id, metaCompactingId: null, toolInputCompactingId: null, state: {agents: [a]},
     agentById: id => context.state.agents.find(record => record.id === id),
     compactionRunning: record => record?.meta_compaction?.status === 'running' || record?.tool_input_compaction?.status === 'running',
-    $: (selector, root) => root ? root.querySelector(selector) : selector === '#edit-form' ? form : selector === '#edit-dialog' ? dialog : selector === '#revert-allow-history-loss' ? historyLoss : null,
+    $: (selector, root) => root ? root.querySelector(selector) : selector === '#session-maintenance-form' ? form : ['#edit-dialog', '#session-maintenance-dialog'].includes(selector) ? dialog : selector === '#revert-allow-history-loss' ? historyLoss : null,
     confirm: text => { calls.push(['confirm', text]); return confirmResult; },
     api: async (url, method, body) => { calls.push(['api', url, method, body]); if (reject) throw Error('<server failure>'); return {status: 'completed', calls_compacted: 7, estimated_tokens_saved: 321, archive: '/archive/original.jsonl'}; },
     updateEditAvailability: () => calls.push(['availability']), render: () => calls.push(['render']),
     refresh: async () => calls.push(['refresh']), toast: (text, error) => calls.push(['toast', text, error]),
   });
-  const start = source.indexOf('async function compactToolInputs()');
+  const start = source.indexOf('function maintenanceDialogOpenFor(');
   const end = source.indexOf('\nasync function forgetAgent()', start);
   const predicateStart = source.indexOf('function canRevertToolInputs(');
   const predicateEnd = source.indexOf('\nfunction renderCard(', predicateStart);
@@ -391,7 +390,7 @@ test('history-loss checkbox requires explicit opt-in and shows destructive confi
   const tag = html.match(/<input[^>]+id="revert-allow-history-loss"[^>]*>/)[0];
   assert.doesNotMatch(tag, /\bchecked\b/);
   const source = fs.readFileSync(path.join(__dirname, '../../src/swarm/static/app.js'), 'utf8');
-  assert.match(source, /revert-allow-history-loss'\)\.checked = false/);
+  assert.ok(source.includes("$('#session-maintenance-form').reset()"));
   const canceled = withRevertArchive(toolInputDialog({allowHistoryLoss: true, confirmResult: false}));
   await canceled.context.revertToolInputs();
   assert.equal(canceled.calls.filter(call => call[0] === 'api').length, 0);

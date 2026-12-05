@@ -1114,10 +1114,16 @@ function editAgent(id) {
   if (restartInProgress(a)) { toast('Wait for the fleet restart to finish before editing this agent.', true); return; }
   editId = id;
   const form = $('#edit-form'); form.elements.name.value = a.name; form.elements.goal.value = a.goal; form.elements.status.value = a.status; form.elements.auto_resume.checked = a.auto_resume;
-  form.elements.meta_model.value = ''; form.elements.overlap_tokens.value = '10000'; form.elements.chunk_count.value = '2'; $('#meta-compact-controls').hidden = true; $('#meta-compact-toggle').textContent = 'Meta-compact…';
-  $('#revert-allow-history-loss').checked = false;
+  $('#session-maintenance-form').reset();
+  $('#meta-compact-controls').hidden = true; $('#meta-compact-toggle').textContent = 'Meta-compact…';
   updateEditAvailability(); showDialog('#edit-dialog');
 }
+$('#open-session-maintenance').addEventListener('click', () => {
+  const agent = agentById(editId);
+  if (!agent || !$('#edit-dialog').open) return;
+  $('#session-maintenance-agent').textContent = agent.name;
+  updateEditAvailability(); showDialog('#session-maintenance-dialog');
+});
 function updateForgetAvailability() {
   const a = agentById(editId);
   const active = a?.alive && a.status === 'running', compacting = compactionBlocked(a);
@@ -1160,12 +1166,14 @@ function updateEditAvailability() {
   else if (a.alive) availability = 'Stop this agent before meta-compacting its session.';
   $('#meta-compact-availability').textContent = availability;
   for (const field of ['name', 'goal', 'status', 'auto_resume']) $('#edit-form').elements[field].disabled = restarting;
+  $('#open-session-maintenance').disabled = !a;
   $('#meta-compact-toggle').disabled = !eligible || blocked;
   $('#start-meta-compact').disabled = !eligible || blocked;
   const optionsHidden = $('#meta-compact-controls').hidden;
-  $('#edit-form').elements.meta_model.disabled = blocked || optionsHidden;
-  $('#edit-form').elements.overlap_tokens.disabled = blocked || optionsHidden;
-  $('#edit-form').elements.chunk_count.disabled = blocked || optionsHidden;
+  const options = $('#session-maintenance-form').elements;
+  options.meta_model.disabled = blocked || optionsHidden;
+  options.overlap_tokens.disabled = blocked || optionsHidden;
+  options.chunk_count.disabled = blocked || optionsHidden;
   $('#save-agent').disabled = blocked;
   const status = $('#meta-compact-status'); status.hidden = !job;
   if (job) {
@@ -1224,8 +1232,11 @@ function updateEditAvailability() {
     $('#tool-output-repair-directory-row').hidden = !outputJob.directory; $('#tool-output-repair-directory').textContent = outputJob.directory || '';
   }
 }
+function maintenanceDialogOpenFor(id) {
+  return editId === id && $('#session-maintenance-dialog').open;
+}
 async function startMetaCompaction() {
-  const id = editId, a = agentById(id), form = $('#edit-form');
+  const id = editId, a = agentById(id), form = $('#session-maintenance-form');
   if (!a || metaCompactingId || toolInputCompactingId || historyArchiveInFlight(a) || compactionRunning(a) || (typeof toolOutputRepairRequests !== 'undefined' && toolOutputRepairInFlight(a)) || !a.managed || a.backend !== 'pi' || !a.session_file || a.alive) { updateEditAvailability(); return; }
   const overlapInput = form.elements.overlap_tokens, chunkInput = form.elements.chunk_count;
   if (!overlapInput.reportValidity() || !chunkInput.reportValidity()) return;
@@ -1241,11 +1252,11 @@ async function startMetaCompaction() {
     const message = job.status === 'failed' ? (job.error || 'Meta-compaction failed.') : job.status === 'completed' ? 'Meta-compaction completed.' : 'Meta-compaction started.';
     toast(message, job.status === 'failed');
     render(); await refresh();
-  } catch (error) { if (editId === id) $('.form-error', form).textContent = error.message; else toast(error.message, true); }
+  } catch (error) { if (maintenanceDialogOpenFor(id)) $('.form-error', form).textContent = error.message; else toast(error.message, true); }
   finally { if (metaCompactingId === id) metaCompactingId = null; if ($('#edit-dialog').open) updateEditAvailability(); }
 }
 async function compactToolInputs() {
-  const id = editId, a = agentById(id), form = $('#edit-form');
+  const id = editId, a = agentById(id), form = $('#session-maintenance-form');
   if (!a || metaCompactingId || toolInputCompactingId || historyArchiveInFlight(a) || compactionRunning(a) || (typeof toolOutputRepairRequests !== 'undefined' && toolOutputRepairInFlight(a)) || !a.managed || a.backend !== 'pi' || !a.session_file || a.alive) { updateEditAvailability(); return; }
   if (!confirm(`Compact completed tool inputs for ${a.name}?\n\nNo model calls are made. Long completed tool inputs are replaced by 100-character previews and toolrun IDs. Tool output contents are preserved. Completed tool exchanges become inert history and cannot execute as tool calls.\n\nThe full original session is archived, and the active branch is retained. This agent stays stopped until you explicitly Wake it.\n\nSession:\n${a.session_file}`)) return;
   $('.form-error', form).textContent = ''; toolInputCompactingId = id; updateEditAvailability();
@@ -1255,11 +1266,11 @@ async function compactToolInputs() {
     const count = report.calls_compacted ?? 0, savings = report.estimated_tokens_saved ?? 0;
     toast(report.status === 'unchanged' ? 'Tool inputs were already compact.' : `Compacted ${count} tool inputs; estimated ${savings} tokens saved.`, !!report.error);
     render(); await refresh();
-  } catch (error) { if (editId === id) $('.form-error', form).textContent = error.message; else toast(error.message, true); }
+  } catch (error) { if (maintenanceDialogOpenFor(id)) $('.form-error', form).textContent = error.message; else toast(error.message, true); }
   finally { if (toolInputCompactingId === id) toolInputCompactingId = null; if ($('#edit-dialog').open) updateEditAvailability(); }
 }
 async function revertToolInputs() {
-  const id = editId, a = agentById(id), form = $('#edit-form');
+  const id = editId, a = agentById(id), form = $('#session-maintenance-form');
   if (!a || metaCompactingId || toolInputCompactingId || historyArchiveInFlight(a) || compactionRunning(a) || (typeof toolOutputRepairRequests !== 'undefined' && toolOutputRepairInFlight(a)) || !canRevertToolInputs(a) || !a.managed || a.backend !== 'pi' || !a.session_file || a.alive) { updateEditAvailability(); return; }
   const allowHistoryLoss = $('#revert-allow-history-loss').checked;
   const historyWarning = allowHistoryLoss
@@ -1275,7 +1286,7 @@ async function revertToolInputs() {
       : 'Original session restored. Current-session backup retained.';
     toast(report.status === 'reverted' ? restoredMessage : (report.error || 'Revert failed.'), report.status !== 'reverted');
     render(); await refresh();
-  } catch (error) { if (editId === id) $('.form-error', form).textContent = error.message; else toast(error.message, true); }
+  } catch (error) { if (maintenanceDialogOpenFor(id)) $('.form-error', form).textContent = error.message; else toast(error.message, true); }
   finally { if (toolInputCompactingId === id) toolInputCompactingId = null; if ($('#edit-dialog').open) updateEditAvailability(); }
 }
 function outputRepairSummary(report) {
@@ -1295,7 +1306,7 @@ async function repairToolOutputs(agentId = editId) {
   const requestPath = apiPath(`/api/agents/${encodeURIComponent(id)}/repair-tool-outputs`);
   const request = {...context, path: requestPath};
   toolOutputRepairRequests.set(id, request);
-  if (editId === id && $('#edit-dialog').open) $('.form-error', $('#edit-form')).textContent = '';
+  if (maintenanceDialogOpenFor(id)) $('.form-error', $('#session-maintenance-form')).textContent = '';
   render();
   try {
     const report = await localApi(requestPath, 'POST', {});
@@ -1309,7 +1320,7 @@ async function repairToolOutputs(agentId = editId) {
     let message = error.message;
     if (error.status === 404) message = 'The selected controller does not support oversized tool-output repair yet. Update that controller and try again.';
     else if (!error.status && !/outcome unknown/i.test(message)) message = `${message} Request outcome unknown; check the persisted repair report before retrying.`;
-    if (editId === id && $('#edit-dialog').open) $('.form-error', $('#edit-form')).textContent = message;
+    if (maintenanceDialogOpenFor(id)) $('.form-error', $('#session-maintenance-form')).textContent = message;
     else toast(message, true);
   } finally {
     if (toolOutputRepairRequests.get(id) === request) toolOutputRepairRequests.delete(id);

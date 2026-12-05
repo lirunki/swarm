@@ -2059,7 +2059,7 @@ reported to Pi so tool-model costs can count toward session totals.
 ## Archive an older percentage of model context
 
 For deterministic context reduction without summarization, stop a managed Pi agent
-and open **Edit → Archive older context**. Choose an integer **1–95%** (default 50),
+and open **Edit → Session maintenance… → Archive older context**. Choose an integer **1–95%** (default 50),
 then confirm. Alternatively:
 
 ```bash
@@ -2171,7 +2171,7 @@ is a **single output-string limit** in the Copilot API, not necessarily the mode
 aggregate context-window limit. Ordinary `/compact` or changing model is not a
 reliable fix when the same giant tool result is still replayed.
 
-Use **Stop → Edit → Oversized tool outputs → Fix output limit…**. Confirm the archive/preview operation, then explicitly
+Use **Stop → Edit → Session maintenance… → Fix output limit…**. Confirm the archive/preview operation, then explicitly
 **Wake** and retry/continue your prompt. The action makes **no model calls** and never
 automatically wakes or submits a prompt. It requires a stopped, managed Pi agent
 with a valid saved session. Other Pi writers in the same workspace and shared
@@ -2252,7 +2252,7 @@ activate the endpoint; it does not repair any session merely by upgrading.
 
 ## Compact large tool inputs without model calls
 
-Use **Stop → Edit → Compact tool inputs** to move bulky historical tool arguments
+Use **Stop → Edit → Session maintenance… → Compact tool inputs** to move bulky historical tool arguments
 out of active context. This is a separate, deterministic operation from
 Meta-compact: it makes **no model calls** and does not summarize outputs.
 
@@ -2293,7 +2293,7 @@ references remain useful.
 
 ### Revert tool-input compaction
 
-Use **Stop → Edit → Revert tool-input compaction** to restore the exact original
+Use **Stop → Edit → Session maintenance… → Revert tool-input compaction** to restore the exact original
 archive, including its full inputs and other branches. Swarm verifies the archive
 checksum, session identity and tracked path, saves the compacted session as a
 `compacted-before-revert-<id>.jsonl` backup alongside the archive, then atomically
@@ -2316,7 +2316,7 @@ records the opt-in and whether changed history was actually replaced. A repeated
 no-op Compact tool inputs action retains the undo
 metadata, and retrying an already completed revert does not rewrite the session.
 Server restart reconciles interrupted restores by hash without repeating them.
-Edit displays the restored status and compacted-backup path.
+Session maintenance displays the restored status and compacted-backup path.
 
 API: `POST /api/agents/<id>/revert-tool-input-compaction` returns the report with
 HTTP 200, or refuses changed/live sessions with HTTP 409. Send
@@ -2339,10 +2339,10 @@ The last result is also published as `agent.tool_input_compaction` in state.
 ## Recover oversized sessions with Meta-compact
 
 If ordinary `/compact` fails because even its summarization request exceeds the
-provider's context window, use **Edit → Meta-compact…**:
+provider's context window, use **Edit → Session maintenance… → Meta-compact…**:
 
 1. **Stop** the agent first, including any external Pi using the same session.
-2. Open **Edit → Meta-compact…**. Optionally enter an exact `provider/model` ID.
+2. Open **Edit → Session maintenance… → Meta-compact…**. Optionally enter an exact `provider/model` ID.
    By default Swarm uses the agent model override or the model saved in the
    session; if neither exists, an explicit model is required.
 3. Choose **Number of chunks** (default **2**, range **2–16**). Leave the shared

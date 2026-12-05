@@ -244,13 +244,18 @@ def api_fixture(page, *, states=None):
     return fixture, requests, control
 
 
-def open_edit(page, agent_id):
+def open_edit(page, agent_id, *, maintenance=True):
     playwright.expect(page.locator(f'.agent-card[data-agent-id="{agent_id}"]')).to_be_visible()
     page.evaluate("agentId => editAgent(agentId)", agent_id)
     playwright.expect(page.locator("#edit-dialog")).to_be_visible()
+    if maintenance:
+        page.locator("#open-session-maintenance").click()
+        playwright.expect(page.locator("#session-maintenance-dialog")).to_be_visible()
 
 
 def close_edit(page):
+    page.get_by_role("button", name="Back to Edit").click()
+    playwright.expect(page.locator("#session-maintenance-dialog")).to_be_hidden()
     page.locator("#edit-dialog [data-close]").first.click()
     playwright.expect(page.locator("#edit-dialog")).to_be_hidden()
 
@@ -264,8 +269,7 @@ def assert_no_runtime_mutations(requests):
     assert not [
         item
         for item in requests
-        if item[0] in {"POST", "PATCH", "DELETE"}
-        and any(token in item[1] for token in forbidden)
+        if item[0] in {"POST", "PATCH", "DELETE"} and any(token in item[1] for token in forbidden)
     ]
 
 
@@ -275,7 +279,9 @@ def test_archive_is_edit_only_and_persisted_statuses_are_safe_and_responsive(sta
     with playwright.sync_playwright() as runner:
         browser = chromium(runner)
         try:
-            page = browser.new_page(viewport={"width": width, "height": 1000}, has_touch=width == 390)
+            page = browser.new_page(
+                viewport={"width": width, "height": 1000}, has_touch=width == 390
+            )
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             install_browser_mocks(page)
@@ -284,7 +290,15 @@ def test_archive_is_edit_only_and_persisted_statuses_are_safe_and_responsive(sta
             playwright.expect(page.locator(".agent-card")).to_have_count(6)
 
             assert page.locator(".agent-card #archive-history").count() == 0
-            assert page.locator("#edit-dialog #archive-history").count() == 1
+            for control in (
+                "meta-compact-toggle",
+                "compact-tool-inputs",
+                "revert-tool-input-compaction",
+                "archive-history",
+                "repair-tool-outputs",
+            ):
+                assert page.locator(f"#edit-dialog #{control}").count() == 0
+                assert page.locator(f"#session-maintenance-dialog #{control}").count() == 1
             open_edit(page, UUIDS[0])
             percent = page.locator("#history-archive-percent")
             assert percent.input_value() == "50"
@@ -300,8 +314,11 @@ def test_archive_is_edit_only_and_persisted_statuses_are_safe_and_responsive(sta
             playwright.expect(page.locator("#history-archive-result")).to_contain_text("41.3%")
             assert "<img src=x>" in page.locator("#history-archive-file").inner_text()
             assert "<script>" in page.locator("#history-archive-original").inner_text()
-            assert page.locator("#history-archive-status script, #history-archive-status img").count() == 0
-            dialog_box = page.locator("#edit-dialog").bounding_box()
+            assert (
+                page.locator("#history-archive-status script, #history-archive-status img").count()
+                == 0
+            )
+            dialog_box = page.locator("#session-maintenance-dialog").bounding_box()
             for selector in ("#history-archive-file", "#history-archive-original"):
                 box = page.locator(selector).bounding_box()
                 assert box["x"] >= dialog_box["x"] - 1
@@ -352,7 +369,9 @@ def test_archive_is_edit_only_and_persisted_statuses_are_safe_and_responsive(sta
             close_edit(page)
             running_card = page.locator(f'.agent-card[data-agent-id="{UUIDS[4]}"]')
             running_card.locator(".card-toggle").click()
-            playwright.expect(running_card.get_by_role("button", name="Wake", exact=True)).to_be_disabled()
+            playwright.expect(
+                running_card.get_by_role("button", name="Wake", exact=True)
+            ).to_be_disabled()
 
             open_edit(page, UUIDS[5])
             playwright.expect(page.locator("#archive-history")).to_be_disabled()
@@ -372,11 +391,18 @@ def test_archive_validation_cancel_and_completed_request_are_exact_and_nonwaking
     states = fixture_states()
     target = states["local"]["agents"][0]
     target.pop("context_archive")
-    original_session = (target["session_file"], target["session_id"], target["alive"], target["auto_resume"])
+    original_session = (
+        target["session_file"],
+        target["session_id"],
+        target["alive"],
+        target["auto_resume"],
+    )
     with playwright.sync_playwright() as runner:
         browser = chromium(runner)
         try:
-            page = browser.new_page(viewport={"width": width, "height": 1000}, has_touch=width == 390)
+            page = browser.new_page(
+                viewport={"width": width, "height": 1000}, has_touch=width == 390
+            )
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             install_browser_mocks(page)
@@ -402,7 +428,9 @@ def test_archive_validation_cancel_and_completed_request_are_exact_and_nonwaking
             assert not archive_posts(requests)
 
             confirmations = []
-            page.once("dialog", lambda dialog: (confirmations.append(dialog.message), dialog.accept()))
+            page.once(
+                "dialog", lambda dialog: (confirmations.append(dialog.message), dialog.accept())
+            )
             page.locator("#archive-history").click()
             playwright.expect(page.locator("#history-archive-state")).to_have_text("completed")
             posts = archive_posts(requests)
@@ -453,7 +481,9 @@ def test_pending_archive_mutually_gates_actions_and_cannot_retarget_another_edit
     with playwright.sync_playwright() as runner:
         browser = chromium(runner)
         try:
-            page = browser.new_page(viewport={"width": width, "height": 1000}, has_touch=width == 390)
+            page = browser.new_page(
+                viewport={"width": width, "height": 1000}, has_touch=width == 390
+            )
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             install_browser_mocks(page)
@@ -465,8 +495,9 @@ def test_pending_archive_mutually_gates_actions_and_cannot_retarget_another_edit
                   response: {}
                 })"""
             )
-            open_edit(page, UUIDS[0])
+            open_edit(page, UUIDS[0], maintenance=False)
             page.locator('#edit-form [name="name"]').fill("Edited locally while pending")
+            page.locator("#open-session-maintenance").click()
             page.once("dialog", lambda dialog: dialog.accept())
             page.locator("#archive-history").click()
             playwright.expect(page.locator("#archive-history")).to_have_text("Archiving…")
@@ -491,14 +522,21 @@ def test_pending_archive_mutually_gates_actions_and_cannot_retarget_another_edit
             close_edit(page)
             target_card = page.locator(f'.agent-card[data-agent-id="{UUIDS[0]}"]')
             target_card.locator(".card-toggle").click()
-            playwright.expect(target_card.get_by_role("button", name="Wake", exact=True)).to_be_disabled()
+            playwright.expect(
+                target_card.get_by_role("button", name="Wake", exact=True)
+            ).to_be_disabled()
             open_edit(page, UUIDS[1])
-            playwright.expect(page.locator('#edit-form [name="name"]')).to_have_value("Failed archive")
+            playwright.expect(page.locator('#edit-form [name="name"]')).to_have_value(
+                "Failed archive"
+            )
             assert page.locator("#history-archive-state").inner_text() == ""
+            page.evaluate("document.querySelector('#toast').hidden = true")
 
             assert page.evaluate("archiveFetchMock.release(0)") is True
             page.wait_for_timeout(50)
-            playwright.expect(page.locator('#edit-form [name="name"]')).to_have_value("Failed archive")
+            playwright.expect(page.locator('#edit-form [name="name"]')).to_have_value(
+                "Failed archive"
+            )
             assert page.locator("#history-archive-state").inner_text() == ""
             assert page.locator("#toast").is_hidden()
             assert len(page.evaluate("archiveFetchMock.calls")) == 1
@@ -517,7 +555,9 @@ def test_uncertain_503_and_late_cross_swarm_response_never_retry_or_leak(static_
     with playwright.sync_playwright() as runner:
         browser = chromium(runner)
         try:
-            page = browser.new_page(viewport={"width": width, "height": 1000}, has_touch=width == 390)
+            page = browser.new_page(
+                viewport={"width": width, "height": 1000}, has_touch=width == 390
+            )
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             install_browser_mocks(page)
@@ -566,8 +606,8 @@ def test_uncertain_503_and_late_cross_swarm_response_never_retry_or_leak(static_
             page.locator("#swarm-selector").select_option("peer/a")
             playwright.expect(page.locator(".agent-card")).to_have_count(1)
             open_edit(page, UUIDS[0])
-            playwright.expect(page.locator("#history-archive-percent")).to_have_value("95")
-            # The input is shared DOM state, but no local report/status or toast may leak.
+            playwright.expect(page.locator("#history-archive-percent")).to_have_value("50")
+            # A new Edit resets the options, and no local report or toast may leak.
             assert page.locator("#history-archive-state").inner_text() == ""
             page.evaluate("document.querySelector('#toast').hidden = true")
             assert page.evaluate("archiveFetchMock.release(0)") is True
