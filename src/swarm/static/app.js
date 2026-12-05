@@ -418,25 +418,35 @@ function openAgentFiles(id) {
   agentFilesDialog.open(agent, apiPath(`/api/agents/${encodeURIComponent(id)}/files`), workspace);
 }
 const tmuxMenuItems = [
-  {heading: 'Layout'},
-  {label: 'Split vertical · side-by-side', action: 'split-horizontal'},
-  {label: 'Split horizontal · top/bottom', action: 'split-vertical'},
-  {label: 'Reset layout (tiled)', action: 'reset-layout'},
-  {label: 'Close current split', action: 'close-pane', title: 'Closes the selected split pane; the main agent pane is protected.'},
-  {label: 'Zoom / restore pane', action: 'zoom-pane'},
-  {heading: 'Focus pane'},
-  {label: 'Focus left pane', action: 'pane-left'},
-  {label: 'Focus right pane', action: 'pane-right'},
-  {label: 'Focus pane above', action: 'pane-up'},
-  {label: 'Focus pane below', action: 'pane-down'},
+  {label: 'Layout', items: [
+    {label: 'Split vertical · side-by-side', action: 'split-horizontal'},
+    {label: 'Split horizontal · top/bottom', action: 'split-vertical'},
+    {label: 'Reset layout (tiled)', action: 'reset-layout'},
+    {label: 'Close current split', action: 'close-pane', title: 'Closes the selected split pane; the main agent pane is protected.'},
+    {label: 'Zoom / restore pane', action: 'zoom-pane'},
+  ]},
+  {label: 'Focus pane', items: [
+    {label: 'Focus left pane', action: 'pane-left'},
+    {label: 'Focus right pane', action: 'pane-right'},
+    {label: 'Focus pane above', action: 'pane-up'},
+    {label: 'Focus pane below', action: 'pane-down'},
+  ]},
   {heading: 'Windows'},
   {label: 'Open terminal (new window)', action: 'new-window'},
   {label: 'Next window', action: 'next-window'},
   {label: 'Previous window', action: 'previous-window'},
 ];
+function setTmuxSubmenuOpen(control, selected = null) {
+  for (const group of control.groups) {
+    const open = group === selected;
+    group.panel.hidden = !open;
+    group.trigger.setAttribute('aria-expanded', String(open));
+  }
+}
 function setTmuxMenuOpen(control, open) {
   control.menu.hidden = !open;
   control.toggle.setAttribute('aria-expanded', String(open));
+  if (!open) setTmuxSubmenuOpen(control);
 }
 function createTmuxControls(id) {
   const wrapper = node('div', 'terminal-tmux-control');
@@ -449,9 +459,8 @@ function createTmuxControls(id) {
   menu.id = `tmux-menu-${id}`; menu.hidden = true; menu.setAttribute('role', 'group'); menu.setAttribute('aria-label', 'Tmux commands');
   toggle.setAttribute('aria-expanded', 'false'); toggle.setAttribute('aria-controls', menu.id);
   toggle.title = 'Pane and window commands for this agent tmux session';
-  const control = {wrapper, toggle, menu, buttons: []};
-  for (const command of tmuxMenuItems) {
-    if (command.heading) { menu.append(node('div', 'terminal-tmux-heading', command.heading)); continue; }
+  const control = {wrapper, toggle, menu, buttons: [], groups: []};
+  function appendCommand(parent, command) {
     const item = button(command.label, 'terminal-tmux-item', async () => {
       if (item.disabled) return;
       item.disabled = true; item.dataset.busy = 'true';
@@ -467,7 +476,27 @@ function createTmuxControls(id) {
       }
     });
     item.title = command.title || command.label;
-    menu.append(item); control.buttons.push(item);
+    parent.append(item); control.buttons.push(item);
+  }
+  for (const command of tmuxMenuItems) {
+    if (command.heading) {
+      menu.append(node('div', 'terminal-tmux-heading', command.heading));
+    } else if (command.items) {
+      const panel = node('div', 'terminal-tmux-submenu');
+      panel.id = `${menu.id}-group-${control.groups.length}`;
+      panel.hidden = true;
+      const trigger = button(command.label, 'terminal-tmux-submenu-trigger', () => {
+        setTmuxSubmenuOpen(control, panel.hidden ? group : null);
+      });
+      trigger.setAttribute('aria-expanded', 'false');
+      trigger.setAttribute('aria-controls', panel.id);
+      const group = {trigger, panel};
+      control.groups.push(group);
+      for (const child of command.items) appendCommand(panel, child);
+      menu.append(trigger, panel);
+    } else {
+      appendCommand(menu, command);
+    }
   }
   wrapper.append(toggle, menu);
   return control;
@@ -489,7 +518,13 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
     for (const t of terminals.values()) if (t.tmuxControl?.toggle.getAttribute('aria-expanded') === 'true') {
-      setTmuxMenuOpen(t.tmuxControl, false); t.tmuxControl.toggle.focus(); event.preventDefault();
+      const group = t.tmuxControl.groups.find(entry => !entry.panel.hidden);
+      if (group && (event.target === group.trigger || group.panel.contains(event.target))) {
+        setTmuxSubmenuOpen(t.tmuxControl); group.trigger.focus();
+      } else {
+        setTmuxMenuOpen(t.tmuxControl, false); t.tmuxControl.toggle.focus();
+      }
+      event.preventDefault();
     }
   });
 }
@@ -1088,7 +1123,7 @@ function updateForgetAvailability() {
   const active = a?.alive && a.status === 'running', compacting = compactionBlocked(a);
   const restarting = restartInProgress(a);
   const cleanup = a?.cleanup?.status;
-  $('#forget-agent').disabled = forgettingAgent || !a || active || compacting || restarting || cleanup === 'running';
+  $('#forget-agent').disabled = forgettingAgent || !a || active || compacting || restarting || provisioningAgent(a) || cleanup === 'running';
   const cleanupState = $('#agent-cleanup-state'), clearCleanup = $('#clear-agent-cleanup');
   cleanupState.textContent = cleanup === 'running' ? 'Pi is running the cleanup prompt before forget.' : cleanup === 'failed'
     ? `${a.cleanup.error || 'Cleanup failed.'}${a.cleanup_prompt ? ' Inspect the session before retrying or clearing the prompt.' : ' The cleanup prompt has been cleared.'}`
@@ -1099,6 +1134,7 @@ function updateForgetAvailability() {
   $('#forget-explanation').textContent = !a ? 'This agent is no longer registered.' : restarting
     ? 'Forget is disabled while fleet restart is active. Stop remains available on the card.' : compacting
     ? 'Forget is disabled while session compaction is running.'
+    : provisioningAgent(a) ? 'Stop or cancel setup before forgetting this agent.'
     : active ? 'This agent is actively running. Stop it before forgetting it.'
     : 'Forget stops any remaining Swarm-owned process and removes the card. Saved session history stays in its current location.';
 }
@@ -1283,9 +1319,11 @@ async function repairToolOutputs(agentId = editId) {
 async function forgetOnlyAgent(a,context) {
   const id=a?.id;
   if (!a || forgettingAgent || (context && (context.source!==activeSwarm || context.generation!==stateGeneration))) return;
-  if ((a.alive && a.status === 'running') || compactionBlocked(a) || restartInProgress(a)) { updateForgetAvailability(); return; }
+  if ((a.alive && a.status === 'running') || provisioningAgent(a) || compactionBlocked(a) || restartInProgress(a)) { updateForgetAvailability(); return; }
   const history = a.session_file ? `Saved session history will be kept at:\n${a.session_file}` : 'Any saved session history will be kept.';
-  const cleanup = a.cleanup_prompt ? '\n\nSwarm will run the configured cleanup prompt in Pi before removing the card. This may take several minutes.' : '';
+  const cleanup = !a.cleanup_prompt ? '' : incompleteSetup(a)
+    ? '\n\nIf setup did not create a Pi session, Swarm skips the cleanup prompt. Any partial workspace or setup log stays on disk.'
+    : '\n\nSwarm will run the configured cleanup prompt in Pi before removing the card. This may take several minutes.';
   if (!confirm(`Forget ${a.name}? This stops any remaining Swarm-owned process and removes the dashboard card.${cleanup}\n\n${history}`)) return;
   const form = $('#edit-form'); $('.form-error', form).textContent = '';
   forgettingAgent = true; updateForgetAvailability(); $('[type=submit]', form).disabled = true;
@@ -1306,7 +1344,7 @@ async function forgetOnlyAgent(a,context) {
 async function forgetAgent(){
   const agent=agentById(editId);
   if(!agent || forgettingAgent || compactionBlocked(agent) || restartInProgress(agent))return;
-  if(typeof agentArchivesController!=='undefined' && agentArchivesController && agent.managed && agent.backend==='pi' && agent.session_file){$('#edit-dialog').close();await agentArchivesController.choose(agent,forgetOnlyAgent);}
+  if(typeof agentArchivesController!=='undefined' && agentArchivesController && agent.managed && agent.backend==='pi' && agent.session_file && !incompleteSetup(agent)){$('#edit-dialog').close();await agentArchivesController.choose(agent,forgetOnlyAgent);}
   else await forgetOnlyAgent(agent);
 }
 $('#forget-agent').addEventListener('click', forgetAgent);
@@ -1407,7 +1445,7 @@ function updateWorktreeCreateFields() {
   $('#worktree-destination').textContent = destination || 'Choose a folder and branch';
   $('#folder-selection-hint').textContent = enabled
     ? 'Select the existing Git worktree to branch from. The destination is computed below.'
-    : 'Choose a folder used by an existing agent, or browse folders visible to the Swarm server.';
+    : 'Browse existing folders or use Enter path… to create a folder, including any missing parents.';
 }
 async function loadFolderBrowser(path) {
   const sequence = ++folderLoadSequence, message = $('#folder-browser-message'); message.textContent = '';
@@ -1438,7 +1476,11 @@ $('#browse-folder').addEventListener('click', openFolderBrowser);
 $('#enter-folder-path').addEventListener('click', () => {
   const select = $('#create-form').elements.folder;
   const path = prompt('Working folder on the selected Swarm:', select.value)?.trim();
-  if (path) { addSelectOption(select, path).selected = true; updateWorktreeCreateFields(); }
+  if (path) {
+    addSelectOption(select, path).selected = true;
+    if (!select.form.elements.create_worktree.checked) select.form.elements.create_folder.checked = true;
+    updateWorktreeCreateFields();
+  }
 });
 $('#folder-parent').addEventListener('click', event => loadFolderBrowser(event.currentTarget.dataset.path));
 $('#select-folder').addEventListener('click', () => {

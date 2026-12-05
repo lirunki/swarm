@@ -25,6 +25,27 @@ def worker(tmp_path, monkeypatch):
     return app, controller, agent, source
 
 
+@pytest.mark.parametrize("setup_state", ["failed", "cancelled"])
+def test_forget_terminal_setup_without_session_skips_cleanup(worker, setup_state):
+    app, controller, agent, source = worker
+    source.unlink()
+    controller.store.update(agent.id, {"spawn_state": setup_state})
+    with TestClient(app) as client:
+        result = client.delete(f"/api/agents/{agent.id}")
+    assert result.status_code == 200
+    assert result.json()["cleanup"] == {"status": "skipped", "reason": "no_pi_session"}
+    assert not controller.store.path(agent.id).exists()
+
+
+def test_forget_terminal_setup_with_session_keeps_record(worker):
+    app, controller, agent, source = worker
+    controller.store.update(agent.id, {"spawn_state": "failed"})
+    with TestClient(app) as client:
+        result = client.delete(f"/api/agents/{agent.id}")
+    assert result.status_code == 409
+    assert source.exists() and controller.store.path(agent.id).exists()
+
+
 def bridge(worker, monkeypatch, states, *, exit_on_end=True):
     """Emulate a bound native process and issue its acks on backend poll boundaries."""
     _, controller, agent, _ = worker

@@ -431,6 +431,23 @@ class Controller:
             alive = self.processes.alive(agent)
             if alive and agent.status == Status.running:
                 raise RuntimeError("Agent is actively running. Stop it before forgetting it.")
+            # A terminal provisioning failure can leave a reserved session path but no
+            # session file. There is no Pi session in which to run the cleanup prompt.
+            if (
+                agent.managed
+                and agent.spawn_state in {"failed", "cancelled"}
+                and not alive
+            ):
+                try:
+                    if not agent.session_file:
+                        raise FileNotFoundError
+                    Path(agent.session_file).expanduser().lstat()
+                except FileNotFoundError:
+                    agent = self.store.update(
+                        agent.id, {"cleanup": {"status": "skipped", "reason": "no_pi_session"}}
+                    )
+                    yield agent
+                    return
             if (
                 not agent.managed
                 or agent.backend != "pi"
@@ -572,6 +589,8 @@ class Controller:
 
             require_not_busy(agent)
             require_not_restarting(agent)
+            if agent.spawn_state == "provisioning":
+                raise RuntimeError("Stop or cancel setup before forgetting this agent.")
             alive = self.processes.alive(agent)
             if alive and agent.status == Status.running:
                 raise RuntimeError("Agent is actively running. Stop it before forgetting it.")

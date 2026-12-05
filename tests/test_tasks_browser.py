@@ -114,6 +114,18 @@ def test_bundled_task_is_viewable_but_not_editable(tasks_page):
     expect(editor.locator("#task-delete")).to_be_hidden()
 
 
+def test_manual_nested_path_opts_in_to_folder_creation(tasks_page, tmp_path):
+    page, _ = tasks_page
+    page.get_by_role("button", name="Add", exact=True).click()
+    page.get_by_role("menuitem", name="New agent").click()
+    create = page.locator("#create-dialog")
+    path = str(tmp_path / "missing" / "nested" / "workspace")
+    page.once("dialog", lambda dialog: dialog.accept(path))
+    create.get_by_role("button", name="Enter path…").click()
+    expect(create.locator('[name="folder"]')).to_have_value(path)
+    expect(create.locator('[name="create_folder"]')).to_be_checked()
+
+
 def test_bundled_bot_prefills_name_and_creatable_workspace(tasks_page):
     page, _ = tasks_page
     page.get_by_role("button", name="Add", exact=True).click()

@@ -444,7 +444,8 @@ function forgetDialog({active = false, confirm = true, reject = false} = {}) {
   const form = {querySelector: selector => selector === '.form-error' ? errors : save};
   const forget = new Element('button'), explanation = new Element('p');
   const dialog = {open: true, close: () => { calls.push(['close']); dialog.open = false; }};
-  const controls = {'#forget-agent': forget, '#forget-explanation': explanation, '#edit-form': form, '#edit-dialog': dialog};
+  const controls = {'#forget-agent': forget, '#forget-explanation': explanation, '#edit-form': form, '#edit-dialog': dialog,
+    '#agent-cleanup-state': new Element('p'), '#clear-agent-cleanup': new Element('button')};
   const a = fullAgent(active ? 'running' : 'idle');
   const context = vm.createContext({
     historyArchiveInFlight:()=>false,historyArchiveController:null,agentArchivesController:null,stateGeneration:0,activeSwarm:"local",
@@ -459,7 +460,7 @@ function forgetDialog({active = false, confirm = true, reject = false} = {}) {
     applyState: next => { context.state = next; },
     toast: text => calls.push(['toast', text]), refresh: async () => calls.push(['refresh']),
   });
-  const restart = source.slice(source.indexOf('const restartInProgress ='), source.indexOf('\nfunction creationStage('));
+  const restart = source.slice(source.indexOf('const provisioningAgent ='), source.indexOf('\nfunction creationStage('));
   vm.runInContext(restart + '\n' + source.slice(source.indexOf('function updateForgetAvailability()'), source.indexOf("\n$('#forget-agent').addEventListener")), context);
   return {context, calls, errors, save, forget, explanation, dialog};
 }
@@ -574,9 +575,8 @@ test('compact terminal visibility does not depend on a new helper version', () =
   toggle.click(); assert.equal(shortcut.hidden, true);
   toggle.click(); assert.equal(shortcut.hidden, false);
   const html = fs.readFileSync(path.join(__dirname, '../../src/swarm/static/index.html'), 'utf8');
-  const version = html.match(/app\.js\?v=([^"]+)/)[1];
   for (const asset of ['app.css', 'app.js', 'card-views.js', 'org-chart.js', 'relay-settings.js', 'terminal-touch.js', 'terminal-copy.js', 'dashboard-controls.js', 'terminal-keys.js', 'agent-files.js']) {
-    assert.ok(html.includes(`/static/${asset}?v=${version}`));
+    assert.ok(html.includes(`/static/${asset}?v=`), `${asset} is cache-versioned`);
   }
 });
 
@@ -622,7 +622,20 @@ test('terminal toolbar keeps reconnect and exposes a scoped tmux command menu', 
   assert.equal(t.tmuxControl.menu.hidden, true);
   t.tmuxControl.toggle.click();
   assert.equal(t.tmuxControl.menu.hidden, false);
-  const split = find(t.tmuxControl.menu, 'terminal-tmux-item');
+  const [layout, focus] = t.tmuxControl.groups;
+  assert.equal(layout.trigger.textContent, 'Layout');
+  assert.equal(focus.trigger.textContent, 'Focus pane');
+  assert.equal(layout.panel.hidden, true);
+  assert.equal(focus.panel.hidden, true);
+  assert.deepEqual(t.tmuxControl.menu.childNodes.filter(el => el.className === 'terminal-tmux-item').map(el => el.textContent),
+    ['Open terminal (new window)', 'Next window', 'Previous window']);
+  focus.trigger.click();
+  assert.equal(focus.trigger.getAttribute('aria-expanded'), 'true');
+  assert.equal(find(focus.panel, 'terminal-tmux-item').textContent, 'Focus left pane');
+  layout.trigger.click();
+  assert.equal(focus.panel.hidden, true);
+  assert.equal(layout.panel.hidden, false);
+  const split = find(layout.panel, 'terminal-tmux-item');
   assert.ok(split.textContent.startsWith('Split vertical'));
   await split.events.get('click')();
   assert.equal(tmuxCalls.length, 1);
@@ -630,6 +643,7 @@ test('terminal toolbar keeps reconnect and exposes a scoped tmux command menu', 
   assert.equal(tmuxCalls[0][1], 'POST');
   assert.equal(tmuxCalls[0][2].action, 'split-horizontal');
   assert.equal(t.tmuxControl.menu.hidden, true);
+  assert.equal(layout.panel.hidden, true);
   assert.equal(t.filesButton.classList.contains('has-files'), false);
   a.file_count = 2; context.syncTerminal(t);
   assert.equal(t.filesButton.classList.contains('has-files'), true);

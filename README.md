@@ -519,8 +519,9 @@ conservatively blocks while any native Pi has an unknown working folder.
   `botName` if you want to override **New Bot**, and apply any other overrides.
   The bot name also fills the agent Name and `~/swarm-bots/{botName}`. The
   template enables **Create the working folder if missing**; use a different
-  name or folder per bot. For other agents, use **Enter path…** and enable this
-  option explicitly to create a missing server-local working folder.
+  name or folder per bot. For other agents, **Enter path…** enables this option
+  automatically for plain workspaces. Swarm creates the folder and any missing
+  parents during setup; uncheck the option to require an existing folder.
   Only the Task name is required when saving a definition. In **New agent**, select a Task to prefill the goal,
   working folder, input file paths, and cleanup prompt. You can override any
   prefilled field; launching an agent does not change the Task. In any template
@@ -537,7 +538,9 @@ conservatively blocks while any native Pi has an unknown working folder.
   Swarm waits for Pi to finish and exit. On failure or timeout, it keeps the agent
   record. Inspect the session before retrying (the prompt could have had partial
   effects), or use **Edit → Clear cleanup prompt…** on the stopped agent before
-  forgetting without cleanup.
+  forgetting without cleanup. If setup failed or was cancelled before it created
+  a Pi session, **Forget** skips cleanup and preserves partial folders and setup
+  logs. Cancel any setup still in progress before forgetting.
 - Select **Create a sibling Git worktree from this folder** to use the chosen existing Git
   worktree as source. For source `X` and branch `feature/name`, Swarm creates the branch in
   sibling `X_feature_name` (`/` and `\\` become `_`) using `git worktree add -b`. The

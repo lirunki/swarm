@@ -617,16 +617,16 @@ for line in sys.stdin:
 def test_create_folder_opt_in_creates_private_workspace_with_spaces(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     ctl = make_controller(tmp_path)
-    target = tmp_path / "swarm-bots" / "New Bot"
-    request = dict(name="New Bot", goal="Work", folder="~/swarm-bots/New Bot")
+    target = tmp_path / "swarm-bots" / "missing parent" / "another parent" / "New Bot"
+    request = dict(name="New Bot", goal="Work", folder=f"~/{target.relative_to(tmp_path)}")
     assert not run_worker(ctl, ctl.create(CreateAgent(**request)))
     assert not target.exists()
     agent = ctl.create(CreateAgent(**request, create_folder=True))
     assert not target.exists()  # Background setup owns the filesystem change.
     assert run_worker(ctl, agent)
     assert ctl.store.get(agent.id).folder == str(target)
-    assert target.stat().st_mode & 0o777 == 0o700
-    assert target.parent.stat().st_mode & 0o777 == 0o700
+    for directory in (target, *target.parents[:3]):
+        assert directory.stat().st_mode & 0o777 == 0o700
 
 
 def test_relative_source_is_canonicalized_before_worker_changes_cwd(tmp_path, monkeypatch):

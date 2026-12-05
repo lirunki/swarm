@@ -91,8 +91,12 @@ test('all live, stopping, spawning, and archiving agents are ineligible', () => 
   }
   assert.match(busyReason(agent(A, 'A', {stop_pending: true})), /stop.*pending/i);
   assert.match(busyReason(agent(A, 'A', {orchestration_stop: true})), /stop.*pending/i);
-  for (const spawn_state of ['provisioning', 'failed', 'cancelled', 'mystery'])
+  for (const spawn_state of ['provisioning', 'mystery'])
     assert.match(busyReason(agent(A, 'A', {spawn_state})), /Setup is incomplete/);
+  for (const spawn_state of ['failed', 'cancelled']) {
+    assert.equal(busyReason(agent(A, 'A', {spawn_state})), '');
+    assert.match(archiveReason(agent(A, 'A', {spawn_state})), /use Forget only/);
+  }
   assert.equal(busyReason(agent(A, 'A', {spawn_state: null})), '');
   assert.match(busyReason(agent(A, 'A', {agent_archive: {status: 'queued'}})), /already in progress/i);
   assert.match(archiveReason(agent(A, 'A', {managed: false})), /managed Pi session/i);

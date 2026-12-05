@@ -30,7 +30,7 @@
     if (agent.cleanup?.status === 'running') return 'Agent cleanup is in progress';
     if (agent.alive === true) return 'Stop this agent first';
     if (agent.stop_pending || agent.orchestration_stop) return 'Agent stop is still pending';
-    if (agent.spawn_state != null && agent.spawn_state !== 'ready') return 'Setup is incomplete';
+    if (agent.spawn_state != null && !['ready', 'failed', 'cancelled'].includes(agent.spawn_state)) return 'Setup is incomplete';
     if (restartActive(agent)) return 'Fleet restart is in progress';
     if (ACTIVE.has(agent?.agent_archive?.status)) return 'Archive job is already in progress';
     const maintenance = [agent.meta_compaction, agent.tool_input_compaction, agent.tool_output_repair, agent.context_archive];
@@ -39,6 +39,7 @@
   }
   function archiveReason(agent) {
     const busy = busyReason(agent); if (busy) return busy;
+    if (['failed', 'cancelled'].includes(agent.spawn_state)) return 'Setup is incomplete; use Forget only';
     if (agent.managed !== true || agent.backend !== 'pi' || !text(agent.session_file)) return 'Archive requires a managed Pi session';
     return '';
   }
