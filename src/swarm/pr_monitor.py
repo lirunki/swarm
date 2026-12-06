@@ -70,6 +70,7 @@ class Config:
     feedback_output: Path
     gh: str = "gh"
     max_query_errors: int = 3
+    wait_for_current_head: bool = False
 
 
 @dataclass(frozen=True)
@@ -97,11 +98,19 @@ class Assessment:
 
     @property
     def exit_code(self) -> int | None:
-        if self.ci_failures and self.blocking_feedback:
+        return self.actionable_exit_code()
+
+    def actionable_exit_code(self, *, defer_stale_feedback: bool = False) -> int | None:
+        feedback = tuple(
+            item
+            for item in self.blocking_feedback
+            if not (defer_stale_feedback and item.get("stale_head"))
+        )
+        if self.ci_failures and feedback:
             return EXIT_CI_AND_FEEDBACK
         if self.ci_failures:
             return EXIT_CI_FAILURE
-        if self.blocking_feedback:
+        if feedback:
             return EXIT_BLOCKING_FEEDBACK
         return None
 
@@ -306,13 +315,15 @@ def assess(snapshot: Snapshot) -> Assessment:
     for review in changes_requested_reviews:
         author = review.get("author") or {}
         commit = review.get("commit") or {}
+        review_commit = commit.get("oid") if isinstance(commit, dict) else None
         feedback.append(
             {
                 "kind": "changes-requested-review",
                 "author": author.get("login") if isinstance(author, dict) else None,
                 "body": review.get("body"),
                 "submitted_at": review.get("submittedAt"),
-                "commit": commit.get("oid") if isinstance(commit, dict) else None,
+                "commit": review_commit,
+                "stale_head": bool(review_commit and snapshot.head_oid and review_commit != snapshot.head_oid),
                 "url": snapshot.url,
             }
         )
@@ -419,6 +430,8 @@ def render_feedback(snapshot: Snapshot, result: Assessment, *, timed_out: bool =
                     detail.append(str(item["submitted_at"]))
                 if item.get("commit"):
                     detail.append(f"commit {item['commit']}")
+                if item.get("stale_head"):
+                    detail.append("older head")
                 suffix = f" ({', '.join(detail)})" if detail else ""
                 lines.append(f"- **Changes requested by @{author}**{suffix}")
                 body = re.sub(r"\s+", " ", str(item.get("body") or "")).strip()
@@ -498,7 +511,12 @@ def monitor(
             sleep(min(config.interval, remaining))
             continue
 
-        code = result.exit_code
+        # Caretaking mode lets replacement CI/review for the current head finish
+        # before returning older-head CHANGES_REQUESTED feedback. Current-head
+        # feedback and unresolved threads still preempt immediately. Once CI is
+        # no longer pending, stale feedback becomes actionable again.
+        defer_stale_feedback = config.wait_for_current_head and bool(result.ci_pending)
+        code = result.actionable_exit_code(defer_stale_feedback=defer_stale_feedback)
         if code is not None:
             reason = {
                 EXIT_CI_FAILURE: "ci-failure",
@@ -547,6 +565,14 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument("--feedback-output", type=Path, default=Path("pr-feedback.md"))
     command.add_argument("--gh", default="gh", help="GitHub CLI executable (gh)")
     command.add_argument("--max-query-errors", type=int, default=3)
+    command.add_argument(
+        "--wait-for-current-head",
+        action="store_true",
+        help=(
+            "while current-head checks are pending, report but do not exit for "
+            "CHANGES_REQUESTED reviews bound to an older head"
+        ),
+    )
     return command
 
 
@@ -567,6 +593,7 @@ def main(argv: list[str] | None = None) -> None:
         feedback_output=args.feedback_output,
         gh=args.gh,
         max_query_errors=args.max_query_errors,
+        wait_for_current_head=args.wait_for_current_head,
     )
     try:
         raise SystemExit(monitor(config))

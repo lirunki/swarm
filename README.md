@@ -2602,6 +2602,7 @@ the local deadline expires. This avoids paying for repeated unchanged polling tu
 
 ```bash
 swarm-pr-monitor-ghe https://ghe.example.com/acme/widgets/pull/42 \
+  --wait-for-current-head \
   --timeout 3600 --interval 30 --settle 30 \
   --ci-output /tmp/pr42-ci.md --feedback-output /tmp/pr42-feedback.md
 
@@ -2614,8 +2615,12 @@ swarm-pr-monitor-one \
 The command atomically writes separate CI and review-feedback Markdown reports. Exit `0` means
 all green/merged; `10` means CI failures; `11` blocking feedback; `12` both; `20` timeout; and
 `21` repeated query errors. Codes `10`–`20` are expected monitor outcomes. Read both output files
-after the command returns. GHE authentication comes from `gh`; One authentication comes from
-`az devops` and its `azure-devops` extension.
+after the command returns. GHE's optional `--wait-for-current-head` mode keeps caretakers waiting
+through older-head change requests while replacement checks are pending; current-head feedback,
+unresolved threads, and CI failures still return immediately. The monitor remains read-only—the
+caretaker diagnoses, fixes, validates, pushes, avoids duplicate current-head runs, and then restarts
+the monitor. GHE authentication comes from `gh`; One authentication comes from `az devops` and its
+`azure-devops` extension.
 See [`src/swarm/skills/pr-monitor.md`](src/swarm/skills/pr-monitor.md) for the complete agent
 workflow, exact semantics and safety rules.
 

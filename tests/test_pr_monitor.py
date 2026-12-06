@@ -220,6 +220,90 @@ def test_latest_changes_requested_review_survives_aggregate_reset_after_push(tmp
     assert "Changes requested by @review-bot" in feedback
     assert "Please register the generated profile" in feedback
     assert "old-head" in feedback
+    assert "older head" in feedback
+
+
+def test_current_head_mode_waits_through_stale_review_until_replacement_feedback(tmp_path) -> None:
+    cfg = config(tmp_path, wait_for_current_head=True)
+    clock = Clock()
+    calls = 0
+
+    def fetch(_config: Config, _repo: str, _number: int) -> Snapshot:
+        nonlocal calls
+        calls += 1
+        review_commit = "old-head" if calls == 1 else "abc123"
+        return snapshot(
+            checks=(check("pending"),),
+            review_decision="REVIEW_REQUIRED",
+            latest_reviews=(
+                {
+                    "author": {"login": "review-bot"},
+                    "state": "CHANGES_REQUESTED",
+                    "body": "Please fix the current implementation.",
+                    "submittedAt": "2026-10-27T18:53:03Z",
+                    "commit": {"oid": review_commit},
+                },
+            ),
+        )
+
+    code = monitor(
+        cfg,
+        fetch=fetch,
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+
+    assert calls == 2
+    assert code == EXIT_BLOCKING_FEEDBACK
+    assert "commit abc123" in cfg.feedback_output.read_text()
+
+
+def test_current_head_mode_returns_stale_feedback_after_ci_settles(tmp_path) -> None:
+    cfg = config(tmp_path, wait_for_current_head=True)
+    current = snapshot(
+        checks=(check("pass"),),
+        review_decision="REVIEW_REQUIRED",
+        latest_reviews=(
+            {
+                "author": {"login": "review-bot"},
+                "state": "CHANGES_REQUESTED",
+                "body": "Still unresolved.",
+                "submittedAt": "2026-10-27T18:53:03Z",
+                "commit": {"oid": "old-head"},
+            },
+        ),
+    )
+
+    code = monitor(cfg, fetch=lambda *_: current)
+
+    assert code == EXIT_BLOCKING_FEEDBACK
+    assert "older head" in cfg.feedback_output.read_text()
+
+
+def test_current_head_mode_does_not_defer_unresolved_threads(tmp_path) -> None:
+    cfg = config(tmp_path, wait_for_current_head=True)
+    current = snapshot(
+        checks=(check("pending"),),
+        threads=(
+            {
+                "isResolved": False,
+                "isOutdated": True,
+                "path": "src/app.py",
+                "line": 12,
+                "comments": {
+                    "nodes": [
+                        {
+                            "author": {"login": "reviewer"},
+                            "body": "Resolve this thread.",
+                            "url": "https://github.example/thread",
+                        }
+                    ]
+                },
+            },
+        ),
+    )
+
+    assert monitor(cfg, fetch=lambda *_: current) == EXIT_BLOCKING_FEEDBACK
 
 
 def test_monitor_timeout_reports_last_pending_snapshot(tmp_path, capsys) -> None:
