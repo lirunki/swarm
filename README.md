@@ -531,6 +531,14 @@ conservatively blocks while any native Pi has an unknown working folder.
   alone. Input paths go into the first Pi prompt as references, not uploads; use
   paths relative to the agent's final working folder or absolute paths on the
   selected Swarm.
+- **Stored procedures:** Find and preview scripts shared by agents under the
+  notification bell → **Stored procedures**. Each Swarm reads its own
+  `$SWARM_HOME/stored_procedures/` directory. To publish a procedure, put the
+  script there and add one line to `stored_procedures.md`, for example:
+  `- [Inventory CSV](inventory.py) — Summarizes a local inventory CSV.`
+  Provide detailed usage in `inventory.py.md` or a side-effect-free `--help`.
+  The dashboard shows the source and sidecar as text; it never runs the script,
+  not even to collect its help. Review shared code before using it.
 - **Agent cleanup prompt:** Optionally set one when creating an agent, with or
   without a Task. An explicit **Forget** or **Archive and forget** runs the prompt
   in the managed Pi session before removal; **Stop** does not run it. A stopped

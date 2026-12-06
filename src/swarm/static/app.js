@@ -1653,6 +1653,7 @@ const relaySettingsDialog = new SwarmRelaySettings.RelaySettingsDialog({
   },
 });
 for (const el of document.querySelectorAll('[data-close]')) el.addEventListener('click', () => el.closest('dialog').close());
+new SwarmStoredProcedures({api, context: () => stateGeneration, showDialog});
 const tasksController = new SwarmTasks({api, context: () => stateGeneration, showDialog, setFolder: value => {
   const select = $('#create-form').elements.folder;
   if (value) addSelectOption(select, value).selected = true; else select.value = '';
