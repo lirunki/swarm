@@ -43,6 +43,32 @@ def tasks_page(tmp_path, monkeypatch):
             browser.close()
 
 
+def test_search_stored_procedures_and_preview_plain_text(tasks_page, tmp_path):
+    page, _ = tasks_page
+    library = tmp_path / "home" / "stored_procedures"
+    library.mkdir()
+    (library / "stored_procedures.md").write_text(
+        "- [Inventory](inventory.py) — Count local items.\n"
+    )
+    (library / "inventory.py").write_text("# <script>not HTML</script>\n")
+    (library / "inventory.py.md").write_text("Usage: inventory.py INPUT\n")
+    page.locator("#notifications-button").click()
+    page.get_by_role("button", name="Stored procedures", exact=True).click()
+    catalog = page.locator("#stored-procedures-dialog")
+    search = catalog.get_by_role("searchbox")
+    search.fill("unknown")
+    expect(catalog.locator("#stored-procedures-list")).to_have_text("No stored procedures found.")
+    search.fill("local items")
+    catalog.get_by_role("button", name="Inventory — Count local items.").click()
+    detail = page.get_by_role("dialog", name="Inventory", exact=True)
+    expect(detail.locator("#stored-procedure-doc")).to_have_text("Usage: inventory.py INPUT")
+    expect(detail.locator("#stored-procedure-source")).to_have_text("# <script>not HTML</script>")
+    assert detail.locator("script").count() == 0
+    detail.get_by_role("button", name="Back to procedures").click()
+    expect(catalog).to_be_visible()
+    expect(search).to_have_value("local items")
+
+
 def test_tasks_library_crud_and_search(tasks_page, tmp_path):
     page, api = tasks_page
     seed = api.post("/api/tasks", data={"name": "Daily briefing"})
