@@ -40,6 +40,26 @@ an immediate real status change or material checkpoint based on both output file
 event/timer, or `done` only when the overall goal is complete. Skip a duplicate end report when
 neither status nor checkpoint materially changed.
 
+## Caretaker loop
+
+A monitor observes; a caretaker owns the response. For an authorized implementation PR:
+
+1. Run the GHE monitor with `--wait-for-current-head` after every push.
+2. Read both reports on every exit and verify their `Head` is still the live PR head.
+3. If current-head feedback or CI fails, diagnose it against repository instructions. Reuse an
+   applicable fix already on the base branch; otherwise make the smallest complete fix, run the
+   focused validation, commit, and push normally.
+4. A normal push should trigger replacement CI and review. Before requesting anything, check for
+   an existing run bound to the current head. Never duplicate an active or completed current-head
+   run. Use the repository's supported requeue procedure only when the required run is genuinely
+   absent or ended without a replacement and the caretaker has authority to request it.
+5. Restart the monitor on the new head. Continue until current-head checks settle and current-head
+   feedback is dispositioned, or until a real owner decision/permission is required.
+
+Do not ask the monitor to edit code, push, comment, queue, retry, cancel, approve, dismiss reviews,
+or merge. Those are caretaker actions and remain subject to the repository's publication,
+permission, retry, and merge rules. Do not use an empty commit merely to trigger CI or review.
+
 ## Run
 
 GHE (preferred/frequent path):
@@ -47,6 +67,21 @@ GHE (preferred/frequent path):
 ```bash
 mkdir -p /tmp/pr-monitor-42-ghe
 "$SWARM_HOME/scripts/swarm-pr-monitor-ghe" https://ghe.example.com/acme/widgets/pull/42 \
+  --timeout 3600 --interval 30 --settle 30 \
+  --ci-output /tmp/pr-monitor-42-ghe/ci.md \
+  --feedback-output /tmp/pr-monitor-42-ghe/feedback.md
+code=$?
+```
+
+For **caretaking after a push**, add `--wait-for-current-head`. This keeps polling while
+current-head checks are pending instead of returning immediately for a `CHANGES_REQUESTED`
+review attached to an older commit. The feedback report still lists that review as **older head**.
+Current-head change requests, unresolved threads, CI failures, and closed PRs still return
+immediately.
+
+```bash
+"$SWARM_HOME/scripts/swarm-pr-monitor-ghe" https://ghe.example.com/acme/widgets/pull/42 \
+  --wait-for-current-head \
   --timeout 3600 --interval 30 --settle 30 \
   --ci-output /tmp/pr-monitor-42-ghe/ci.md \
   --feedback-output /tmp/pr-monitor-42-ghe/feedback.md
@@ -97,10 +132,13 @@ them with `|| true` before capturing `$?`.
   non-failing. Skipped/neutral checks are non-failing.
 - Green CI must remain green for `--settle` seconds to reduce the chance of returning before late
   checks register. Draft PRs do not return clean until undrafted or merged.
-- On GHE, blocking feedback means any reviewer's latest non-comment review is
+- On GHE, blocking feedback normally means any reviewer's latest non-comment review is
   `CHANGES_REQUESTED`, even when a later push resets the aggregate decision to `REVIEW_REQUIRED`;
   any unresolved review thread (including an outdated diff thread); or a PR closed without
-  merging. On One, it means a negative reviewer
+  merging. With `--wait-for-current-head`, an older-head `CHANGES_REQUESTED` review remains in the
+  report but does not stop the monitor while current-head checks are pending. It becomes blocking
+  again when those checks settle. Current-head reviews and unresolved threads are never deferred.
+  On One, blocking feedback means a negative reviewer
   vote, active/pending text review thread, rejected blocking non-CI policy, or an abandoned PR.
   A lack of approval by itself is not blocking feedback.
 - GHE CI comes from `statusCheckRollup`; One CI comes from Build and Status PR policies. Both
