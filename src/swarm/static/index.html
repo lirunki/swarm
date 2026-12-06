@@ -7,7 +7,8 @@
   <title>Swarm · Agent workspace</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath fill='%23ff9854' d='m20 2 16 9v18L20 38 4 29V11z'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/vendor/xterm.css">
-  <link rel="stylesheet" href="/static/app.css?v=tmux-submenus-1">
+  <link rel="stylesheet" href="/static/app.css?v=procedures-1">
+  <link rel="stylesheet" href="/static/stored-procedures.css?v=procedures-1">
   <script defer src="/static/vendor/xterm.js"></script>
   <script defer src="/static/vendor/addon-fit.js"></script>
   <script defer src="/static/card-views.js?v=browser-unified-remove-1"></script>
@@ -35,7 +36,8 @@
   <script defer src="/static/agent-archives.js?v=tasks-1"></script>
   <script defer src="/static/bulk-agent-archive.js?v=tasks-4"></script>
   <script defer src="/static/tasks.js?v=tasks-3"></script>
-  <script defer src="/static/app.js?v=session-maintenance-1"></script>
+  <script defer src="/static/stored-procedures.js?v=procedures-1"></script>
+  <script defer src="/static/app.js?v=procedures-1"></script>
 </head>
 <body>
   <aside id="auth-required" class="auth-required" role="status" hidden>
@@ -122,6 +124,7 @@
       <div class="notifications-actions">
         <button id="fleet-control-button" class="fleet-control-button small" type="button" aria-label="Master control" title="Master control for the active Swarm" aria-haspopup="dialog" aria-controls="fleet-restart-dialog">⋯ Master control</button>
         <button id="tasks-button" class="small" type="button" aria-haspopup="dialog" aria-controls="tasks-dialog">Tasks</button>
+        <button id="stored-procedures-button" class="small" type="button" aria-haspopup="dialog" aria-controls="stored-procedures-dialog">Stored procedures</button>
         <button id="settings-button" class="settings-button small" type="button" aria-label="Settings" title="Swarm and terminal settings" aria-haspopup="dialog" aria-controls="settings-dialog">⚙ Settings</button>
         <button id="restart-controller" class="restart-controller small" type="button" aria-label="Restart backend" aria-busy="false" title="Restart the active Swarm backend controller">↻ Restart active Swarm</button>
       </div>
@@ -300,6 +303,22 @@
       </form>
     </details>
     <footer class="dialog-footer"><button type="button" data-close>Close</button></footer>
+  </dialog>
+
+  <dialog id="stored-procedures-dialog" class="wide-dialog" aria-labelledby="stored-procedures-title">
+    <header class="dialog-head"><h2 id="stored-procedures-title">Stored procedures</h2><button type="button" class="icon-button" data-close aria-label="Close stored procedures">×</button></header>
+    <p class="hint">Read-only view of scripts published by agents on the selected Swarm. Nothing is executed here.</p>
+    <label>Search<input id="stored-procedures-search" type="search" placeholder="Search procedures…"></label>
+    <div id="stored-procedures-list" class="session-list" aria-label="Published procedures"></div>
+    <p class="form-error" role="alert"></p>
+  </dialog>
+  <dialog id="stored-procedure-dialog" class="wide-dialog" aria-labelledby="stored-procedure-title">
+    <header class="dialog-head"><h2 id="stored-procedure-title">Stored procedure</h2><button type="button" class="icon-button" data-close aria-label="Close procedure">×</button></header>
+    <p id="stored-procedure-summary" class="hint"></p>
+    <h3>Documentation</h3><pre id="stored-procedure-doc" class="procedure-text"></pre>
+    <h3>Script source</h3><pre id="stored-procedure-source" class="procedure-text"></pre>
+    <p class="form-error" role="alert"></p>
+    <footer class="dialog-footer"><button type="button" data-close>Back to procedures</button></footer>
   </dialog>
 
   <dialog id="tasks-dialog" class="wide-dialog" aria-labelledby="tasks-title">

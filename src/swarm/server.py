@@ -75,6 +75,7 @@ from .restarts import RestartAction, RestartRequest, require_not_restarting
 from .sessions import AdoptRequest, Sessions
 from .starred_tabs import StarredTabsConflict, StarredTabsCorrupt, StarredTabsError
 from .store import Store
+from .stored_procedures import StoredProcedures
 from .tasks import MAX_TASK_BODY, TaskNotFound, Tasks
 from .terminal import bridge
 from .tool_inputs import RevertToolInputsRequest, ToolInputCompactor
@@ -179,6 +180,7 @@ def create_app(
 ) -> FastAPI:
     store = Store(home)
     tasks = Tasks(store.home)
+    procedures = StoredProcedures(store.home)
     access = BrowserAccess(store.home, password_file)
     processes = Processes(store, pi, api_url)
     processes.api_token_file = access.service_file if access.required else None
@@ -644,6 +646,19 @@ def create_app(
         body = await task_body(request)
         return await asyncio.to_thread(tasks.render, task_id, body)
 
+    @app.get("/api/stored-procedures")
+    def list_stored_procedures(request: Request, q: str = ""):
+        require_browser_operator(request)
+        return {"procedures": procedures.list(q)}
+
+    @app.get("/api/stored-procedures/{script}")
+    def read_stored_procedure(script: str, request: Request):
+        require_browser_operator(request)
+        procedure = procedures.get(script)
+        if procedure is None:
+            raise HTTPException(status_code=404, detail="Stored procedure not found")
+        return procedure
+
     async def guard_legacy_browser_mutation() -> None:
         guard = getattr(app.state.browser_registry, "legacy_mutation_guard", None)
         if guard is not None:
@@ -929,7 +944,9 @@ def create_app(
     )
     async def federation_proxy(node_id: str, remote_path: str, request: Request):
         api_path = remote_path.lstrip("/")
-        if api_path == "api/tasks" or api_path.startswith(("api/browser/", "api/tasks/")):
+        if api_path in {"api/tasks", "api/stored-procedures"} or api_path.startswith(
+            ("api/browser/", "api/tasks/", "api/stored-procedures/")
+        ):
             require_browser_operator(request)
         if not federation:
             return JSONResponse({"detail": "federation is not configured"}, status_code=404)
