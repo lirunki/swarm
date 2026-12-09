@@ -16,7 +16,7 @@ let forgettingAgent = false, metaCompactingId = null, toolInputCompactingId = nu
 const toolOutputRepairRequests = new Map();
 const terminals = new Map();
 const groupedBranches = new Set();
-let selectedAgentGroup = null, agentGroupsController = null, groupingModeController = null, historyArchiveController = null, agentLimitsController = null;
+let selectedAgentGroup = null, agentGroupsController = null, groupingModeController = null, historyArchiveController = null, agentLimitsController = null, modelConfigSharingController = null;
 let remoteBrowserController = null, browserSettingsController = null, tabPreferences = null, agentArchivesController = null, bulkAgentArchiveController = null;
 let browserGroups = null, browserGroupingProjection = null, browserGroupingError = null, browserGroupingOperation = 0, groupingBranchBusy = false, groupingBranchOperation = 0;
 const openedAgentGroups = new Set(), agentGroupTabs = new Map();
@@ -292,6 +292,7 @@ function switchSwarm(nodeId) {
   $('#swarm-selector').title = $('#swarm-selector').selectedOptions?.[0]?.textContent || 'Active Swarm';
   if(typeof remoteBrowserController!=='undefined')remoteBrowserController?.setContext();
   if(typeof browserSettingsController!=='undefined')browserSettingsController?.setContext();
+  if(typeof modelConfigSharingController!=='undefined')modelConfigSharingController?.deactivate();
   activate('dashboard', false); render(); updateRestartCapability(); connectState();
   updateNotificationSources();
 }
@@ -1646,7 +1647,7 @@ const groupNameMenu = new SwarmDashboardControls.GroupNameMenu({
 });
 const relaySettingsDialog = new SwarmRelaySettings.RelaySettingsDialog({
   api: localApi,
-  onOpen:()=>{wheelSettings.open();updateRestartCapability();if($('#browser-settings-section')?.open)void browserSettingsController?.openSettings();},
+  onOpen:()=>{wheelSettings.open();updateRestartCapability();if($('#browser-settings-section')?.open)void browserSettingsController?.openSettings();if($('#model-config-sharing-section')?.open)void modelConfigSharingController?.open();},
   onChange: async value => {
     if (!value.enabled && activeSwarm !== 'local') switchSwarm('local');
     await loadFederation();
@@ -1745,6 +1746,12 @@ historyArchiveController = new SwarmHistoryArchive.HistoryArchiveController({
   onChanged:async(report)=>{const agent=state.agents.find(agent=>agent.session_file===report.source&&(!agent.session_id||agent.session_id===report.session_id));if(agent)agent.context_archive=report;render();await refresh();},
 });
 const browserOwnerName = source => source === 'local' ? 'Local Swarm' : federationNodes.get(source)?.name || source;
+if (globalThis.SwarmModelConfigSharing) {
+  modelConfigSharingController = new SwarmModelConfigSharing.ModelConfigSharingController({
+    api: localApi,currentSwarm:()=>activeSwarm,currentGeneration:()=>stateGeneration,
+    sources:notificationSources,ownerName:browserOwnerName,confirm:message=>confirm(message),toast,
+  });
+}
 if (globalThis.SwarmRemoteBrowser) {
   remoteBrowserController = new SwarmRemoteBrowser.RemoteBrowserController({
     request: browserRequest, currentSwarm: () => activeSwarm, currentGeneration: () => stateGeneration,

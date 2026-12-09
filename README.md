@@ -237,6 +237,24 @@ browser/LAN traffic and WSS for the relay: passwords are not safe over unencrypt
 networks. The existing relay transport is not end-to-end encrypted between peers;
 relay operators and authenticated local controllers remain trusted intermediaries.
 
+### Share Pi model configuration
+
+Settings → **Pi model configuration** lets each backend opt in to publishing a
+redacted provider inventory. Another authenticated connected Swarm can then import
+all or selected providers into its own Pi agent directory. An explicit import can
+copy `models.json` provider definitions, matching model settings, and `auth.json`
+API keys or OAuth credentials. Publication is off by default, ordinary inventory
+responses never contain secret values, and every secret-bearing export/import
+requires an operator-authenticated request and dashboard confirmation.
+
+Use this only between fully trusted backends and relay infrastructure: federation
+traffic is not end-to-end encrypted. Merge preserves unrelated destination
+providers. Replace removes destination model providers, stored provider credentials,
+and model-related settings not included in the package. Imported files are written
+atomically with private permissions where supported. Existing Pi sessions may keep
+cached credentials; reopen `/model`, run `/reload` for changed settings, or restart
+the session when necessary.
+
 ### Automatic HTTPS certificates
 
 Both the dashboard and relay support `--generate-certs-if-absent`. The flag

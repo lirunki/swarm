@@ -14,6 +14,7 @@
   <script defer src="/static/card-views.js?v=browser-unified-remove-1"></script>
   <script defer src="/static/org-chart.js?v=browser-unified-remove-1"></script>
   <script defer src="/static/relay-settings.js?v=browser-unified-remove-1"></script>
+  <script defer src="/static/model-config-sharing.js?v=model-config-sharing-1"></script>
   <script defer src="/static/terminal-touch.js?v=browser-unified-remove-1"></script>
   <script defer src="/static/terminal-copy.js?v=browser-unified-remove-1"></script>
   <script defer src="/static/dashboard-controls.js?v=browser-unified-remove-1"></script>
@@ -278,6 +279,20 @@
         <p class="hint">A port alone uses this server’s localhost. IP:port is reached from this server. Removing unregisters it; Swarm never stops an external browser.</p>
         <button id="browser-existing-add" type="button" class="small">Add browser</button>
       </details>
+    </details>
+    <details id="model-config-sharing-section" class="settings-section settings-relay-section">
+      <summary><span>Pi model configuration</span><span class="settings-scope">Selected Swarm</span></summary>
+      <p class="hint">Publish this backend's <code>models.json</code>, model-related settings, and <code>auth.json</code> credentials so another authenticated trusted Swarm can import all or selected providers.</p>
+      <label class="checkbox"><input id="model-config-publish-enabled" type="checkbox">Publish configuration to connected Swarms</label>
+      <div class="settings-relay-actions"><button id="model-config-publish-save" type="button" class="small">Save publication setting</button></div>
+      <hr>
+      <div class="form-columns"><label>Import from<select id="model-config-source"></select></label><label>Import behavior<select id="model-config-import-mode"><option value="merge">Merge selected providers</option><option value="replace">Replace complete model configuration</option></select></label></div>
+      <label class="checkbox"><input id="model-config-include-settings" type="checkbox" checked>Import matching default, enabled models, and thinking settings</label>
+      <div id="model-config-providers" class="model-config-providers" aria-label="Published Pi providers"></div>
+      <p class="hint relay-settings-warning">This copies API keys and OAuth credentials through the trusted Swarm federation path. Relay operators and connected controllers can observe ordinary federation traffic. Enable publication only among fully trusted backends.</p>
+      <p id="model-config-sharing-status" class="hint" role="status" aria-live="polite"></p>
+      <p id="model-config-sharing-error" class="form-error" role="alert"></p>
+      <div class="settings-relay-actions"><button id="model-config-import" type="button" class="small primary" disabled>Import selected providers</button></div>
     </details>
     <section class="settings-section settings-client-section" aria-labelledby="settings-client-title">
       <div class="settings-section-heading"><h3 id="settings-client-title">Terminal</h3><span class="settings-scope">This browser</span></div>

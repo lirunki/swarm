@@ -65,6 +65,13 @@ from .history_archive import (
 from .importers.grok import GrokImportRequest, GrokSessions
 from .messaging import MessageRequest
 from .meta_compact import MetaCompactor, MetaCompactRequest, require_not_busy
+from .model_config_sharing import (
+    MAX_PACKAGE_BYTES,
+    ModelConfigConflict,
+    ModelConfigError,
+    ModelConfigSharing,
+    ModelConfigUnavailable,
+)
 from .models import AgentPatch, CreateAgent, Status, TmuxActionRequest, WakeRequest
 from .orchestration import ChildMessage, ChildStop, Orchestrator, OwnershipError, SpawnRequest
 from .processes import Processes
@@ -181,6 +188,7 @@ def create_app(
     store = Store(home)
     tasks = Tasks(store.home)
     procedures = StoredProcedures(store.home)
+    model_configs = ModelConfigSharing(store.home)
     access = BrowserAccess(store.home, password_file)
     processes = Processes(store, pi, api_url)
     processes.api_token_file = access.service_file if access.required else None
@@ -282,6 +290,7 @@ def create_app(
     app.state.remote_browser = remote_browser
     app.state.browser_registry = browser_registry
     app.state.browser_settings = browser_settings
+    app.state.model_configs = model_configs
     app.state.sessions = sessions
     app.state.grok_sessions = grok
     app.state.federation = federation
@@ -426,6 +435,18 @@ def create_app(
     @app.exception_handler(BrowserSettingsError)
     async def browser_settings_error(_request: Request, exc: BrowserSettingsError):
         return JSONResponse({"detail": str(exc)}, status_code=400)
+
+    @app.exception_handler(ModelConfigError)
+    async def model_config_error(_request: Request, exc: ModelConfigError):
+        return JSONResponse({"detail": str(exc)}, status_code=400)
+
+    @app.exception_handler(ModelConfigConflict)
+    async def model_config_conflict(_request: Request, exc: ModelConfigConflict):
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
+    @app.exception_handler(ModelConfigUnavailable)
+    async def model_config_unavailable(_request: Request, exc: ModelConfigUnavailable):
+        return JSONResponse({"detail": str(exc)}, status_code=409)
 
     @app.exception_handler(ScreenshotUnavailable)
     async def screenshot_unavailable(_request: Request, exc: ScreenshotUnavailable):
@@ -658,6 +679,45 @@ def create_app(
         if procedure is None:
             raise HTTPException(status_code=404, detail="Stored procedure not found")
         return procedure
+
+    async def model_config_body(request: Request) -> dict:
+        raw = bytearray()
+        async for part in request.stream():
+            if len(raw) + len(part) > MAX_PACKAGE_BYTES:
+                raise ModelConfigError("Model configuration request exceeds 512 KiB")
+            raw.extend(part)
+        try:
+            body = json.loads(raw)
+        except (UnicodeError, json.JSONDecodeError):
+            raise ModelConfigError("Model configuration request must be valid JSON") from None
+        if not isinstance(body, dict):
+            raise ModelConfigError("Model configuration request must be an object")
+        return body
+
+    @app.get("/api/model-config-sharing")
+    def model_config_status(request: Request):
+        require_browser_operator(request)
+        return model_configs.status()
+
+    @app.post("/api/model-config-sharing/publish")
+    async def model_config_publish(request: Request):
+        require_browser_operator(request)
+        body = await model_config_body(request)
+        if set(body) != {"enabled"}:
+            raise ModelConfigError("Publication request requires only enabled")
+        return await asyncio.to_thread(model_configs.set_publication, body["enabled"])
+
+    @app.post("/api/model-config-sharing/export")
+    async def model_config_export(request: Request):
+        require_browser_operator(request)
+        body = await model_config_body(request)
+        return await asyncio.to_thread(model_configs.export, body)
+
+    @app.post("/api/model-config-sharing/import")
+    async def model_config_import(request: Request):
+        require_browser_operator(request)
+        body = await model_config_body(request)
+        return await asyncio.to_thread(model_configs.import_package, body)
 
     async def guard_legacy_browser_mutation() -> None:
         guard = getattr(app.state.browser_registry, "legacy_mutation_guard", None)
@@ -944,8 +1004,8 @@ def create_app(
     )
     async def federation_proxy(node_id: str, remote_path: str, request: Request):
         api_path = remote_path.lstrip("/")
-        if api_path in {"api/tasks", "api/stored-procedures"} or api_path.startswith(
-            ("api/browser/", "api/tasks/", "api/stored-procedures/")
+        if api_path in {"api/tasks", "api/stored-procedures", "api/model-config-sharing"} or api_path.startswith(
+            ("api/browser/", "api/tasks/", "api/stored-procedures/", "api/model-config-sharing/")
         ):
             require_browser_operator(request)
         if not federation:
