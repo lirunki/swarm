@@ -30,6 +30,21 @@ def make_app(tmp_path, **kwargs):
     return create_app(tmp_path / "swarm", recover=False, allowed_hosts=["testserver"], **kwargs)
 
 
+def test_startup_clears_missing_agent_parent_even_without_process_recovery(tmp_path):
+    home = tmp_path / "swarm"
+    app = create_app(home, recover=False, allowed_hosts=["testserver"])
+    store = app.state.controller.store
+    missing_parent = uuid4()
+    child = store.create(
+        Agent(name="Child", goal="Do work", folder=str(tmp_path), parent_id=missing_parent)
+    )
+
+    with TestClient(app):
+        pass
+
+    assert store.get(child.id).parent_id is None
+
+
 def test_tmux_action_api_accepts_only_allowlisted_actions(tmp_path, monkeypatch):
     app = make_app(tmp_path)
     controller = app.state.controller

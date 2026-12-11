@@ -255,6 +255,9 @@ def create_app(
     async def lifespan(app: FastAPI):
         with store.controller_lock():
             await asyncio.to_thread(access.start)
+            repaired_parents = await asyncio.to_thread(controller.repair_missing_parents)
+            if repaired_parents:
+                log.info("Removed %d missing agent parent link(s) at startup", repaired_parents)
             await asyncio.to_thread(products.collect)
             try:
                 await asyncio.to_thread(uploads.cleanup, True)

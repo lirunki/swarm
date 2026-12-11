@@ -74,6 +74,28 @@ class Controller:
         self.fingerprint = ""
         self.snapshot_fingerprint = ""
 
+    def repair_missing_parents(self) -> int:
+        """Clear family links whose parent record no longer exists on disk."""
+        repaired = 0
+        with self.lock:
+            for agent in self.store.scan():
+                parent_id = agent.parent_id
+                if parent_id is None or self.store.path(parent_id).exists():
+                    continue
+                updated = self.store.transition(
+                    agent.id,
+                    lambda current, expected=parent_id: (
+                        {"parent_id": None}
+                        if current.parent_id == expected
+                        and not self.store.path(expected).exists()
+                        else None
+                    ),
+                )
+                if updated is not None and updated.parent_id is None:
+                    repaired += 1
+                    log.info("Removed missing parent %s from agent %s", parent_id, agent.id)
+        return repaired
+
     def create(self, request: CreateAgent) -> Agent:
         # No Git subprocess or Pi launch runs on the request path. Persist intent first.
         from .provisioning import MAX_QUEUED_SETUPS, is_setup, queued, save_queued, with_input_files

@@ -77,6 +77,29 @@ def add(ctrl, status, **fields):
     )
 
 
+def test_startup_repair_clears_only_missing_parent_links(ctrl):
+    parent = add(ctrl, "idle")
+    valid_child = add(ctrl, "idle", parent_id=parent.id)
+    missing_parent = Agent(name="missing", goal="Make progress", folder=str(ctrl.store.home)).id
+    orphan = add(ctrl, "idle", parent_id=missing_parent)
+    standalone = add(ctrl, "idle")
+
+    assert ctrl.repair_missing_parents() == 1
+    assert ctrl.store.get(valid_child.id).parent_id == parent.id
+    assert ctrl.store.get(orphan.id).parent_id is None
+    assert ctrl.store.get(standalone.id).parent_id is None
+    assert ctrl.repair_missing_parents() == 0
+
+
+def test_startup_repair_preserves_parent_link_when_record_exists_but_is_invalid(ctrl):
+    parent = add(ctrl, "idle")
+    child = add(ctrl, "idle", parent_id=parent.id)
+    ctrl.store.path(parent.id).write_text("invalid record", encoding="utf-8")
+
+    assert ctrl.repair_missing_parents() == 0
+    assert ctrl.store.get(child.id).parent_id == parent.id
+
+
 def test_recovery_prompts_running_only_and_never_duplicates_live_agent(ctrl):
     running = add(ctrl, "running", activity="Testing", notes="Parser done")
     add(ctrl, "waiting", wait_reason="Need API key")
