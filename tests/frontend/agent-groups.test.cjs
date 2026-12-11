@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 class Element {
   constructor(tag = 'div') {
     this.tagName = tag.toUpperCase(); this.children = []; this.events = new Map(); this.attributes = new Map();
-    this.className = ''; this.text = ''; this.hidden = true; this.disabled = false; this.checked = false; this.style = {};
+    this.className = ''; this.text = ''; this.hidden = true; this.disabled = false; this.checked = false; this.value = ''; this.open = false; this.style = {};
     this.parentNode = null; this.offsetWidth = 100; this.offsetHeight = 80;
   }
   append(...children) { for (const child of children) { this.children.push(child); if (child instanceof Element) child.parentNode = this; } }
@@ -25,6 +25,8 @@ class Element {
   }, contains: name => this.className.split(/\s+/).includes(name)}; }
   getBoundingClientRect() { return {left: 25, bottom: 35}; }
   focus() { this.focused = true; }
+  showModal() { this.open = true; }
+  close() { this.open = false; this.dispatch('close'); }
 }
 
 const documentEvents = new Map();
@@ -41,18 +43,20 @@ const agents = [
 
 function fixture(handler = async (path, method, body) => ({revision: body.revision + 1, groups: [], assignments: {}}), options = {}) {
   const ids = ['group-selection-bar', 'group-selection-count', 'group-selection-open', 'group-selection-clear', 'group-context-menu',
-    'grouping-submenu-button', 'grouping-submenu'];
+    'grouping-submenu-button', 'grouping-submenu', 'family-move-dialog', 'family-move-summary', 'family-move-create-worktrees',
+    'family-move-destination', 'family-move-cancel', 'family-move-submit'];
   const nodes = Object.fromEntries(ids.map(id => [`#${id}`, new Element(id.includes('button') || id.endsWith('open') || id.endsWith('clear') ? 'button' : 'div')]));
-  let source = 'one', generation = 1; const calls = [], changes = [], toasts = [];
+  let source = 'one', generation = 1; const calls = [], changes = [], toasts = [], moves = [];
   const controller = new AgentGroupsController({
     query: selector => nodes[selector], create: (tag, cls = '', text = '') => Object.assign(new Element(tag), {className: cls, textContent: text}),
     api: async (...args) => { calls.push(args); return handler(...args); }, currentSwarm: () => source, currentGeneration: () => generation,
     onChanged: async (...values) => changes.push(values), onOpenGroup: (...values) => { fixture.opened = values; },
+    backends: options.backends || (() => []), moveFamilies: async value => { moves.push(value); return options.moveFamilies?.(value); },
     prompt: options.prompt || (() => 'Group A'), confirm: options.confirm || (() => true), toast: text => toasts.push(text),
     requestTimeout: options.requestTimeout ?? 20000,
   });
   controller.setState(agents, {revision: 4, groups: [{id: 'g', name: '<img onerror=bad>'}], assignments: {root: 'g'}});
-  return {controller, nodes, calls, changes, toasts,
+  return {controller, nodes, calls, changes, toasts, moves,
     source(value) { source = value; }, generation(value) { generation = value; }};
 }
 
@@ -113,6 +117,44 @@ test('context selection retains existing families and produces accessible, safel
   assert.ok(menu.children.every(node => node.getAttribute('role') === 'menuitem'));
   assert.equal(menu.children.some(node => node.tagName === 'IMG'), false);
   documentEvents.get('keydown')({key: 'Escape', preventDefault() {}}); assert.equal(t.nodes['#group-context-menu'].hidden, true);
+});
+
+test('backend migration menu uses a modal warning and sends its worktree options', async () => {
+  const backends = () => [
+    {id: 'one', name: 'Current', online: true}, {id: 'offline', name: 'Offline', online: false},
+    {id: 'z', name: 'Zulu', online: true}, {id: 'a', name: 'Alpha', online: true},
+  ];
+  const t = fixture(undefined, {backends, confirm: () => { throw Error('native confirm must not be used'); }});
+  t.controller.selectFamily('root'); t.controller.renderMenu();
+  assert.deepEqual(t.nodes['#grouping-submenu'].children.map(node => node.textContent),
+    ['Default group', 'New group…', '<img onerror=bad>', 'Move to Alpha', 'Move to Zulu']);
+  const moving = t.controller.moveToBackend({id: 'a', name: 'Alpha', online: true});
+  assert.equal(t.nodes['#family-move-dialog'].open, true);
+  assert.match(t.nodes['#family-move-summary'].textContent, /you will move backends/);
+  assert.equal(t.nodes['#family-move-create-worktrees'].checked, true, 'worktree recreation defaults on');
+  t.nodes['#family-move-destination'].value = ' /srv/migrated/families ';
+  t.nodes['#family-move-submit'].click();
+  assert.equal(await moving, true);
+  assert.deepEqual(t.moves, [{source: 'one', destination: 'a', family_ids: ['child', 'root', 'sibling'],
+    create_worktrees: true, destination_folder: '/srv/migrated/families'}]);
+  assert.deepEqual([...t.controller.selectedIDs], [], 'successful migration clears the source selection');
+
+  const failed = fixture(undefined, {backends, moveFamilies: async () => { throw Error('destination rejected migration'); }});
+  failed.controller.selectFamily('root');
+  const failing = failed.controller.moveToBackend({id: 'z', name: 'Zulu', online: true});
+  failed.nodes['#family-move-create-worktrees'].checked = false;
+  failed.nodes['#family-move-destination'].value = '/tmp/target';
+  failed.nodes['#family-move-submit'].click();
+  assert.equal(await failing, false);
+  assert.deepEqual(failed.moves, [{source: 'one', destination: 'z', family_ids: ['child', 'root', 'sibling'],
+    create_worktrees: false, destination_folder: '/tmp/target'}]);
+  assert.deepEqual([...failed.controller.selectedIDs].sort(), ['child', 'root', 'sibling'], 'failure preserves the complete selection');
+  assert.deepEqual(failed.toasts, ['destination rejected migration']);
+
+  const cancelled = fixture(undefined, {backends}); cancelled.controller.selectFamily('root');
+  const cancelling = cancelled.controller.moveToBackend({id: 'a', name: 'Alpha', online: true});
+  cancelled.nodes['#family-move-cancel'].click();
+  assert.equal(await cancelling, false); assert.deepEqual(cancelled.moves, []);
 });
 
 test('toolbar opens the grouping submenu and cards provide keyboard context-menu focus', () => {

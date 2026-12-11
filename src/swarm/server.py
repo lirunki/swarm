@@ -52,6 +52,12 @@ from .browser_settings import (
 from .controller import Controller
 from .discovery import browse_folders, discover_models
 from .edgemcp_browser import ScreenshotUnavailable
+from .family_migration import (
+    FamilyMigrationRequest,
+    FamilyMigrations,
+    MigrationBegin,
+    MigrationChunk,
+)
 from .federation import MAX_RPC_REQUEST, FederationConfig
 from .files import FileRequest, FileUnavailable
 from .grouping import GroupingConflict, GroupingCorrupt, GroupingError
@@ -79,8 +85,8 @@ from .products import ProductRequest, Products
 from .relay_settings import RelayConnectRequest, RelaySettings
 from .remote_browser import BrowserError, RemoteBrowser
 from .restarts import RestartAction, RestartRequest, require_not_restarting
-from .sessions import AdoptRequest, Sessions
 from .session_edit import SessionDeleteRequest, SessionEditor
+from .sessions import AdoptRequest, Sessions
 from .starred_tabs import StarredTabsConflict, StarredTabsCorrupt, StarredTabsError
 from .store import Store
 from .stored_procedures import StoredProcedures
@@ -203,6 +209,7 @@ def create_app(
     history_archiver = HistoryArchiver(meta_compactor)
     session_editor = SessionEditor(meta_compactor)
     agent_archives = AgentArchives(meta_compactor)
+    family_migrations = FamilyMigrations(controller)
 
     def cleanup_archived_agent(agent_id: str) -> None:
         # The verified ZIP owns any selected bytes before this callback runs. Cleanup is
@@ -284,6 +291,7 @@ def create_app(
     app.state.orchestration = orchestration
     app.state.products = products
     app.state.uploads = uploads
+    app.state.family_migrations = family_migrations
     app.state.meta_compactor = meta_compactor
     app.state.tool_input_compactor = tool_input_compactor
     app.state.output_repair = output_repair
@@ -1007,7 +1015,11 @@ def create_app(
     )
     async def federation_proxy(node_id: str, remote_path: str, request: Request):
         api_path = remote_path.lstrip("/")
-        if api_path in {"api/tasks", "api/stored-procedures", "api/model-config-sharing"} or api_path.startswith(
+        if api_path in {
+            "api/tasks",
+            "api/stored-procedures",
+            "api/model-config-sharing",
+        } or api_path.startswith(
             ("api/browser/", "api/tasks/", "api/stored-procedures/", "api/model-config-sharing/")
         ):
             require_browser_operator(request)
@@ -1053,6 +1065,42 @@ def create_app(
         if result.get("content_disposition"):
             headers["Content-Disposition"] = result["content_disposition"]
         return Response(content, status_code=int(result.get("status", 502)), headers=headers)
+
+    @app.post("/api/agents/{agent_id}/migrate-family")
+    async def migrate_family(agent_id: UUID, options: FamilyMigrationRequest, request: Request):
+        require_browser_operator(request)
+        if not federation:
+            raise HTTPException(status_code=409, detail="federation is not configured")
+        authorization = request.headers.get("x-swarm-authorization", "")
+        if not authorization:
+            raise HTTPException(status_code=401, detail="destination authorization is required")
+        result = await family_migrations.migrate(str(agent_id), options, federation, authorization)
+        await broadcast()
+        return result
+
+    @app.post("/api/family-migrations/incoming", status_code=201)
+    async def begin_family_migration(options: MigrationBegin, request: Request):
+        require_browser_operator(request)
+        return await asyncio.to_thread(family_migrations.begin, options)
+
+    @app.post("/api/family-migrations/incoming/{request_id}/chunks")
+    async def append_family_migration_chunk(
+        request_id: UUID, chunk: MigrationChunk, request: Request
+    ):
+        require_browser_operator(request)
+        return await asyncio.to_thread(family_migrations.chunk, request_id, chunk)
+
+    @app.post("/api/family-migrations/incoming/{request_id}/commit")
+    async def commit_family_migration(request_id: UUID, request: Request):
+        require_browser_operator(request)
+        result = await asyncio.to_thread(family_migrations.commit, request_id)
+        await broadcast()
+        return result
+
+    @app.get("/api/family-migrations/{request_id}")
+    async def family_migration_status(request_id: UUID, request: Request):
+        require_browser_operator(request)
+        return await asyncio.to_thread(family_migrations.get, request_id)
 
     @app.get("/api/config/models")
     async def models():

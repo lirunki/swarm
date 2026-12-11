@@ -149,9 +149,10 @@
   class AgentGroupsController {
     constructor({query = selector => root.document.querySelector(selector), create = defaultCreate, api,
       currentSwarm = () => 'local', currentGeneration = () => 0, onChanged = async () => {}, onOpenGroup = () => {},
+      backends = () => [], moveFamilies = async () => {},
       confirm = text => root.confirm(text), prompt = (text, initial) => root.prompt(text, initial), toast = () => {},
       requestTimeout = 20000} = {}) {
-      Object.assign(this, {query, create, api, currentSwarm, currentGeneration, onChanged, onOpenGroup, confirm, prompt, toast, requestTimeout});
+      Object.assign(this, {query, create, api, currentSwarm, currentGeneration, onChanged, onOpenGroup, backends, moveFamilies, confirm, prompt, toast, requestTimeout});
       this.agents = []; this.projection = normalizedProjection(null); this.projectionValid = false; this.error = null;
       this.index = familyIndex([]); this.selectedIDs = new Set(); this.cards = new Map(); this.busy = false; this.operation = 0;
       this.source = currentSwarm(); this.generation = currentGeneration();
@@ -159,12 +160,22 @@
       this.openButton = query('#group-selection-open'); this.clearButton = query('#group-selection-clear');
       this.menu = query('#group-context-menu'); this.submenuButton = query('#grouping-submenu-button');
       this.submenu = query('#grouping-submenu');
+      this.moveDialog = query('#family-move-dialog'); this.moveSummary = query('#family-move-summary');
+      this.moveWorktrees = query('#family-move-create-worktrees'); this.moveDestination = query('#family-move-destination');
+      this.moveCancel = query('#family-move-cancel'); this.moveSubmit = query('#family-move-submit'); this.pendingMove = null;
       this.menu?.setAttribute?.('role', 'menu'); this.submenu?.setAttribute?.('role', 'menu');
       this.submenuButton?.setAttribute?.('role', 'menuitem'); this.submenuButton?.setAttribute?.('aria-haspopup', 'menu');
       this.submenuButton?.setAttribute?.('aria-expanded', 'false');
       this.openButton?.addEventListener('click', event => { event.stopPropagation?.(); this.openSelected(); });
       this.clearButton?.addEventListener('click', () => this.clearSelection());
       this.submenuButton?.addEventListener('click', event => { event?.stopPropagation?.(); this.toggleSubmenu(); });
+      this.moveCancel?.addEventListener('click', () => this.finishMoveDialog(null));
+      this.moveSubmit?.addEventListener('click', () => this.finishMoveDialog({
+        create_worktrees: !!this.moveWorktrees?.checked,
+        destination_folder: String(this.moveDestination?.value || '').trim(),
+      }));
+      this.moveDialog?.addEventListener('cancel', event => { event.preventDefault?.(); this.finishMoveDialog(null); });
+      this.moveDialog?.addEventListener('close', () => { if (this.pendingMove) this.finishMoveDialog(null, false); });
       const dismissOutside = event => { if (this.menuOpen() && !this.menu?.contains?.(event.target)) this.closeMenu(); };
       root.document?.addEventListener?.('pointerdown', dismissOutside);
       root.document?.addEventListener?.('click', dismissOutside);
@@ -346,6 +357,12 @@
       ];
       for (const group of this.projection.groups.slice().sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)))
         children.push(this.menuButton(group.name, () => this.assignGroup(group.id)));
+      let backends = [];
+      try { backends = this.backends(); } catch { /* an unavailable inventory offers no migration targets */ }
+      for (const backend of (Array.isArray(backends) ? backends : [])
+        .filter(value => value && validId(value.id) && value.id !== this.source && value.online !== false)
+        .sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)) || lexical(a.id, b.id)))
+        children.push(this.menuButton(`Move to ${backend.name || backend.id}`, () => this.moveToBackend(backend)));
       this.submenu.replaceChildren(...children); this.submenu.setAttribute?.('role', 'menu');
     }
 
@@ -427,6 +444,40 @@
       try {
         if (groupId !== null && !this.projection.groups.some(group => group.id === groupId)) { this.toast('That group no longer exists.'); return false; }
         return await this.mutation('assign', snapshot, {group_id: groupId, agent_ids: snapshot.agent_ids});
+      } finally { this.releaseBusy(snapshot); }
+    }
+
+    finishMoveDialog(value, close = true) {
+      const pending = this.pendingMove; if (!pending) return;
+      this.pendingMove = null;
+      if (close && this.moveDialog?.open) this.moveDialog.close();
+      pending(value);
+    }
+
+    confirmBackendMove(backend, familyCount) {
+      if (!this.moveDialog?.showModal || !this.moveWorktrees || !this.moveDestination) return Promise.resolve(null);
+      if (this.pendingMove) this.finishMoveDialog(null);
+      if (this.moveSummary) this.moveSummary.textContent = `To move ${familyCount} selected family unit${familyCount === 1 ? '' : 's'} to “${backend.name || backend.id}”, you will move backends for every agent in those families.`;
+      this.moveWorktrees.checked = true; this.moveDestination.value = '';
+      this.moveDialog.showModal(); this.moveDestination.focus?.();
+      return new Promise(resolve => { this.pendingMove = resolve; });
+    }
+
+    async moveToBackend(backend) {
+      const snapshot = this.snapshot(true); if (!snapshot || !backend || !validId(backend.id) || backend.id === snapshot.source || backend.online === false) return false;
+      const options = await this.confirmBackendMove(backend, this.selectedFamilies().length);
+      if (!options || !this.mutationCurrent(snapshot)) return false;
+      this.setBusy(true);
+      try {
+        await this.moveFamilies({source: snapshot.source, destination: backend.id, family_ids: snapshot.agent_ids,
+          create_worktrees: options.create_worktrees, destination_folder: options.destination_folder});
+        if (!this.mutationCurrent(snapshot)) { this.transitionStaleContext(snapshot); return false; }
+        this.clearSelection();
+        return true;
+      } catch (error) {
+        if (!this.mutationCurrent(snapshot)) { this.transitionStaleContext(snapshot); return false; }
+        this.toast(error?.message || 'Backend migration failed.');
+        return false;
       } finally { this.releaseBusy(snapshot); }
     }
 

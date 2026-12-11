@@ -218,10 +218,12 @@ function updateRestartCapability() {
   if (scope) scope.textContent = `Active Swarm: ${ownerName}`;
   const settingsOwner=$('#settings-active-owner');if(settingsOwner)settingsOwner.textContent=ownerName;
 }
+function onlineSwarmBackends() {
+  return [{id: 'local', name: 'Local Swarm', online: true}, ...[...federationNodes.values()]
+    .map(remote => ({id: remote.id, name: remote.name || remote.id, online: remote.online !== false}))];
+}
 function notificationSources() {
-  return [{id: 'local', name: 'Local Swarm'}, ...[...federationNodes.values()]
-    .filter(remote => remote.online !== false)
-    .map(remote => ({id: remote.id, name: remote.name || remote.id}))];
+  return onlineSwarmBackends().filter(remote => remote.online).map(({id, name}) => ({id, name}));
 }
 function updateNotificationSources(refreshInbox = true) {
   if (!notificationsInbox) return;
@@ -749,6 +751,13 @@ async function mutateAgentGrouping(path,method,body) {
   if(groupingReadOnlyError())throw Object.assign(Error(groupingReadOnlyError()),{status:409});
   try {return await browserGroups.applyLocked(browserGroupingKey(),body,state.agents,agentGroupProjection(),{recordsValid:groupingRecordsValid()});}
   catch(error){error.status ||= 400;throw error;}
+}
+async function moveBackendFamilies({source,destination,family_ids,create_worktrees,destination_folder}) {
+  if(!Array.isArray(family_ids)||!family_ids.length)throw Error('Select at least one agent family.');
+  const id=encodeURIComponent(family_ids[0]);
+  const path=`/api/agents/${id}/migrate-family`;
+  const endpoint=source==='local'?path:`/api/federation/${encodeURIComponent(source)}/proxy${path}`;
+  return localApi(endpoint,'POST',{request_id:crypto.randomUUID(),destination_node:destination,create_worktrees,destination_folder});
 }
 
 async function primeBrowserGroupingSnapshot(source,generation) {
@@ -1705,6 +1714,7 @@ updateNotificationSources(false);
 notificationsInbox.start();
 agentGroupsController = new SwarmAgentGroups.AgentGroupsController({
   api:mutateAgentGrouping, currentSwarm:()=>activeSwarm,currentGeneration:()=>stateGeneration,toast:message=>toast(message,true),
+  backends:onlineSwarmBackends,moveFamilies:moveBackendFamilies,
   onOpenGroup:id=>openAgentGroup(id),
   onChanged:async(projection,options)=>{
     if(options?.refresh){await refresh();return;}
