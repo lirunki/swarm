@@ -7,6 +7,7 @@ commit receipt.  Source records are removed only after that receipt is observed.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import fcntl
 import hashlib
@@ -17,8 +18,9 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -38,6 +40,10 @@ MAX_PACKAGE_BYTES = 512 * 1024 * 1024
 MAX_SESSION_BYTES = 128 * 1024 * 1024
 MAX_UNTRACKED_FILES = 2048
 MAX_METADATA_BYTES = 1024 * 1024
+MAX_BACKGROUND_ACTIVITIES = 32
+MAX_PROGRESS_MESSAGE = 240
+DESTINATION_RESTART_TIMEOUT_SECONDS = 5.0
+DESTINATION_RESTART_POLL_SECONDS = 0.05
 
 
 class FamilyMigrationRequest(BaseModel):
@@ -72,6 +78,24 @@ def _json(value: object) -> bytes:
 
 def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _rewrite_session_cwd(data: bytes, session_id: str | None, folder: Path) -> bytes:
+    if not data:
+        raise ValueError("managed agent session is empty")
+    header_bytes, separator, remainder = data.partition(b"\n")
+    if not separator or len(header_bytes) > 65536:
+        raise ValueError("managed agent session header is invalid")
+    try:
+        header = json.loads(header_bytes)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ValueError("managed agent session header is invalid") from None
+    if not isinstance(header, dict) or header.get("type") != "session":
+        raise ValueError("managed agent session header is invalid")
+    if not session_id or str(header.get("id", "")) != session_id:
+        raise ValueError("managed agent session ID does not match its record")
+    header["cwd"] = str(folder)
+    return json.dumps(header, ensure_ascii=False, allow_nan=False).encode() + b"\n" + remainder
 
 
 def _safe_member(name: str) -> str:
@@ -163,6 +187,7 @@ class FamilyMigrations:
         self.workspaces = self.root / "workspaces"
         self.lock_path = self.store.locks_dir / "family-migrations.lock"
         self._thread_lock = threading.RLock()
+        self.controller.background_activities = self.activities
 
     @contextmanager
     def _lock(self) -> Iterator[None]:
@@ -208,6 +233,133 @@ class FamilyMigrations:
                 raise FileNotFoundError("migration request was not found")
             return record
 
+    def activities(self) -> list[dict[str, Any]]:
+        """Return a bounded, secret-free projection for state and federation snapshots."""
+        with self._lock():
+            if not self.jobs.exists():
+                return []
+            records: list[dict[str, Any]] = []
+            for path in self.jobs.glob("*.json"):
+                try:
+                    record = self._read_record(path.stem)
+                except (OSError, ValueError, json.JSONDecodeError):
+                    continue
+                if record is None:
+                    continue
+                records.append(
+                    {
+                        key: record[key]
+                        for key in (
+                            "request_id",
+                            "destination_node",
+                            "agent_ids",
+                            "status",
+                            "stage",
+                            "message",
+                            "bytes_done",
+                            "bytes_total",
+                            "error",
+                            "created_at",
+                            "updated_at",
+                        )
+                        if key in record
+                    }
+                )
+            records.sort(key=lambda item: (item.get("updated_at", ""), item["request_id"]))
+            return records[-MAX_BACKGROUND_ACTIVITIES:]
+
+    def reserve(
+        self, selected_id: str | UUID, options: FamilyMigrationRequest
+    ) -> tuple[dict[str, Any], bool]:
+        """Durably reserve a request before any process or workspace side effect."""
+        request_id = str(options.request_id)
+        selected = str(UUID(str(selected_id)))
+        identity = options.model_dump(mode="json", exclude={"destination_authorization"}) | {
+            "selected_id": selected
+        }
+        payload_hash = _digest(_json(identity))
+        with self._lock():
+            existing = self._read_record(request_id)
+            if existing is not None:
+                if existing.get("payload_hash") != payload_hash:
+                    raise RuntimeError("request ID already belongs to different migration options")
+                return existing, False
+            family = expand_family(self.store, selected)
+            timestamp = now().isoformat()
+            record = {
+                "version": VERSION,
+                "request_id": request_id,
+                "payload_hash": payload_hash,
+                "selected_id": selected,
+                "destination_node": options.destination_node,
+                "agent_ids": [str(a.id) for a in family],
+                "status": "queued",
+                "stage": "queued",
+                "message": "Family migration queued",
+                "bytes_done": 0,
+                "bytes_total": 0,
+                "created_at": timestamp,
+                "updated_at": timestamp,
+            }
+            self._save_record(record)
+            return record, True
+
+    def _progress(
+        self,
+        request_id: str,
+        stage: str,
+        message: str,
+        *,
+        bytes_done: int | None = None,
+        bytes_total: int | None = None,
+        error: str | None = None,
+        fields: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        with self._lock():
+            record = self._read_record(request_id)
+            if record is None:
+                raise FileNotFoundError("migration request was not found")
+            record.update(
+                status=stage,
+                stage=stage,
+                message=str(message)[:MAX_PROGRESS_MESSAGE],
+                updated_at=now().isoformat(),
+            )
+            if bytes_done is not None:
+                record["bytes_done"] = max(0, int(bytes_done))
+            if bytes_total is not None:
+                record["bytes_total"] = max(0, int(bytes_total))
+            if error is not None:
+                record["error"] = str(error)[:1024]
+            else:
+                record.pop("error", None)
+            if fields:
+                record.update(fields)
+            self._save_record(record)
+            return record
+
+    def _restore_alive(self, alive_ids: list[str]) -> list[str]:
+        errors: list[str] = []
+        for agent_id in alive_ids:
+            try:
+                agent = self.store.get(agent_id)
+                if not self.controller.processes.alive(agent) and not self.controller.wake(agent_id, ""):
+                    errors.append(f"{agent_id}: wake was refused")
+            except Exception as exc:
+                errors.append(f"{agent_id}: {exc}")
+        return errors
+
+    @staticmethod
+    def _destination_error(response: dict[str, Any], fallback: str) -> RuntimeError:
+        detail = ""
+        try:
+            body = json.loads(response.get("_body", b"{}"))
+            if isinstance(body, dict) and isinstance(body.get("detail"), str):
+                detail = body["detail"].strip()
+        except (TypeError, ValueError, UnicodeDecodeError):
+            pass
+        return RuntimeError(detail[:1024] or fallback)
+
     @staticmethod
     def _git(folder: Path, *args: str, input_data: bytes | None = None) -> bytes:
         return subprocess.run(
@@ -227,10 +379,9 @@ class FamilyMigrations:
             raw = agent.worktree or agent.folder
             folder = Path(raw).expanduser().resolve(strict=True)
             if not (folder / ".git").exists():
-                records.append(
-                    {"agent_id": str(agent.id), "kind": "directory", "original": str(folder)}
+                raise ValueError(
+                    f"agent {agent.id} uses a non-Git directory; family migration only supports Git workspaces"
                 )
-                continue
             top = Path(self._git(folder, "rev-parse", "--show-toplevel").decode().strip()).resolve()
             key = str(top)
             if key in seen:
@@ -499,6 +650,8 @@ class FamilyMigrations:
             created_workspaces: list[Path] = []
             modified_workspaces: list[tuple[Path, bytes, list[Path]]] = []
             created_records: list[str] = []
+            created_sessions: list[Path] = []
+            created_file_roots: list[Path] = []
             try:
                 workspace_paths: dict[str, Path] = {}
                 claimed_paths: set[Path] = set()
@@ -524,11 +677,12 @@ class FamilyMigrations:
                             capture_output=True,
                         )
                         created_workspaces.append(destination)
-                        subprocess.run(
-                            ["git", "-C", str(destination), "checkout", "--detach", workspace["head"]],
-                            check=True,
-                            capture_output=True,
-                        )
+                        checkout = ["git", "-C", str(destination), "checkout"]
+                        if workspace["branch"]:
+                            checkout.extend(["-B", workspace["branch"], workspace["head"]])
+                        else:
+                            checkout.extend(["--detach", workspace["head"]])
+                        subprocess.run(checkout, check=True, capture_output=True)
                     else:
                         if (
                             not destination.exists()
@@ -581,27 +735,38 @@ class FamilyMigrations:
                     if agent.parent_id and str(agent.parent_id) not in created_records:
                         raise ValueError("migration family is not ordered parent-first")
                     workspace = workspace_by_agent[agent_id]
-                    if workspace["kind"] == "git":
-                        folder = workspace_paths[workspace["workspace_id"]]
-                    else:
-                        folder = self._workspace_destination(destination_root, workspace)
-                        if create_worktrees:
-                            folder.mkdir(parents=False, exist_ok=False, mode=0o700)
-                            created_workspaces.append(folder)
-                        elif (
-                            not folder.exists()
-                            or folder.is_symlink()
-                            or not folder.is_dir()
-                            or folder.resolve(strict=True) != folder
-                        ):
-                            raise RuntimeError("compatible destination directory does not exist")
+                    if workspace["kind"] != "git":
+                        raise ValueError("family migration only supports Git workspaces")
+                    folder = workspace_paths[workspace["workspace_id"]]
+                    branch = self._git(folder, "branch", "--show-current").decode().strip()
+                    common = Path(
+                        self._git(
+                            folder,
+                            "rev-parse",
+                            "--path-format=absolute",
+                            "--git-common-dir",
+                        )
+                        .decode()
+                        .strip()
+                    ).resolve()
+                    repository = common.parent if common.name == ".git" else common
                     session_path = self.store.sessions_dir / f"migrated-{agent_id}.jsonl"
-                    session_path.write_bytes(payloads[item["session_member"]])
+                    if session_path.exists() or session_path.is_symlink():
+                        raise RuntimeError("destination session file already exists")
+                    session = _rewrite_session_cwd(
+                        payloads[item["session_member"]], agent.session_id, folder
+                    )
+                    atomic_write(session_path, session)
+                    created_sessions.append(session_path)
                     data = agent.model_dump()
                     data.update(
                         folder=str(folder),
-                        worktree=str(folder) if workspace["kind"] == "git" else "",
-                        repository=str(folder) if workspace["kind"] == "git" else "",
+                        worktree=str(folder),
+                        repository=str(repository),
+                        branch=branch,
+                        spawn_workspace=str(folder),
+                        spawn_branch=branch,
+                        spawn_git_common=str(common),
                         session_file=str(session_path),
                         pid=None,
                         auto_resume=False,
@@ -610,16 +775,11 @@ class FamilyMigrations:
                     self.store.create(restored_agent)
                     created_records.append(agent_id)
                     refs = []
+                    file_root = self.store.home / "files" / "migrated" / selected / agent_id
+                    if item["files"]:
+                        created_file_roots.append(file_root)
                     for raw in item["files"]:
-                        target = (
-                            self.store.home
-                            / "files"
-                            / "migrated"
-                            / selected
-                            / agent_id
-                            / str(raw["id"])
-                            / raw["filename"]
-                        )
+                        target = file_root / str(raw["id"]) / raw["filename"]
                         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                         target.write_bytes(payloads[raw["member"]])
                         fields = {
@@ -635,14 +795,30 @@ class FamilyMigrations:
                     if refs:
                         self.controller.files.write(agent_id, FileIndex(revision=1, files=refs))
                     restored.append(restored_agent)
-                restarted = []
-                for item in manifest["agents"]:
-                    if item["was_alive"]:
-                        if not self.controller.wake(item["id"], ""):
+                restarted = [item["id"] for item in manifest["agents"] if item["was_alive"]]
+                restart_pending = set(restarted)
+                for agent_id in restarted:
+                    self.controller.wake(agent_id, "")
+                deadline = time.monotonic() + DESTINATION_RESTART_TIMEOUT_SECONDS
+                while restart_pending:
+                    for agent_id in tuple(restart_pending):
+                        current = self.store.get(agent_id)
+                        if current.last_error:
                             raise RuntimeError(
-                                "destination could not restart a previously alive agent"
+                                f"destination could not restart previously alive agent {agent_id}: "
+                                f"{current.last_error}"
                             )
-                        restarted.append(item["id"])
+                        if self.controller.processes.alive(current):
+                            restart_pending.remove(agent_id)
+                    if not restart_pending:
+                        break
+                    if time.monotonic() >= deadline:
+                        missing = ", ".join(sorted(restart_pending))
+                        raise RuntimeError(
+                            "destination could not restart previously alive agents before the "
+                            f"deadline: {missing}"
+                        )
+                    time.sleep(DESTINATION_RESTART_POLL_SECONDS)
                 result = {
                     "request_id": selected,
                     "status": "committed",
@@ -666,6 +842,10 @@ class FamilyMigrations:
                     except Exception:
                         pass
                     self.controller.files.forget(agent_id)
+                for path in reversed(created_sessions):
+                    path.unlink(missing_ok=True)
+                for path in reversed(created_file_roots):
+                    shutil.rmtree(path, ignore_errors=True)
                 for path, patch, untracked in reversed(modified_workspaces):
                     for target in reversed(untracked):
                         target.unlink(missing_ok=True)
@@ -682,52 +862,211 @@ class FamilyMigrations:
             finally:
                 shutil.rmtree(stage, ignore_errors=True)
 
+    def _cleanup_committed(self, request_id: str) -> dict[str, Any]:
+        """Idempotently finish source cleanup after a durable destination receipt."""
+        with self._lock():
+            record = self._read_record(request_id)
+            if record is None:
+                raise FileNotFoundError("migration request was not found")
+            if not record.get("destination_committed") or not isinstance(
+                record.get("destination"), dict
+            ):
+                raise RuntimeError("migration has no durable destination commit receipt")
+            family_ids = list(record["agent_ids"])
+            remaining = list(record.get("cleanup_remaining", reversed(family_ids)))
+
+        try:
+            for agent_id in list(remaining):
+                try:
+                    current = self.store.get(agent_id)
+                except FileNotFoundError:
+                    current = None
+                if current is not None:
+                    if self.controller.processes.alive(current):
+                        raise RuntimeError("source agent became alive after destination commit")
+                    self.controller.files.forget(agent_id)
+                    self.store.remove(agent_id)
+                remaining.remove(agent_id)
+                with self._lock():
+                    record = self._read_record(request_id) or record
+                    record.update(
+                        status="cleaning_source",
+                        stage="cleaning_source",
+                        message=(
+                            f"Removed {len(family_ids) - len(remaining)} of "
+                            f"{len(family_ids)} source records"
+                        ),
+                        cleanup_remaining=remaining,
+                        cleanup_removed=[
+                            candidate for candidate in family_ids if candidate not in remaining
+                        ],
+                        updated_at=now().isoformat(),
+                    )
+                    record.pop("error", None)
+                    self._save_record(record)
+
+            result = {
+                "request_id": request_id,
+                "status": "completed",
+                "destination": record["destination"],
+                "removed_from_source": family_ids,
+            }
+            with self._lock():
+                record = self._read_record(request_id) or record
+                record.update(
+                    status="completed",
+                    stage="completed",
+                    message="Family migration completed",
+                    cleanup_remaining=[],
+                    cleanup_removed=family_ids,
+                    result=result,
+                    updated_at=now().isoformat(),
+                )
+                record.pop("error", None)
+                self._save_record(record)
+            self.controller.refresh()
+            return result
+        except Exception as exc:
+            with self._lock():
+                record = self._read_record(request_id) or record
+                record.update(
+                    status="cleanup_pending",
+                    stage="cleanup_pending",
+                    message="Destination committed; source cleanup will resume at startup",
+                    cleanup_remaining=remaining,
+                    cleanup_removed=[
+                        candidate for candidate in family_ids if candidate not in remaining
+                    ],
+                    error=str(exc)[:1024],
+                    updated_at=now().isoformat(),
+                )
+                self._save_record(record)
+            raise
+
+    def recover(self) -> None:
+        """Resolve interrupted source jobs and resume durable committed cleanup."""
+        with self._lock():
+            records = []
+            if self.jobs.exists():
+                for path in self.jobs.glob("*.json"):
+                    try:
+                        record = self._read_record(path.stem)
+                    except (OSError, ValueError, json.JSONDecodeError):
+                        continue
+                    if record and "agent_ids" in record:
+                        records.append(record)
+        changed = False
+        for record in records:
+            request_id = record["request_id"]
+            stage = record.get("stage", record.get("status"))
+            if stage in {"completed", "failed", "interrupted", "outcome_unknown"}:
+                continue
+            if record.get("destination_committed"):
+                try:
+                    self._cleanup_committed(request_id)
+                except Exception:
+                    # _cleanup_committed durably records cleanup_pending for the next startup.
+                    pass
+                changed = True
+                continue
+            if record.get("commit_may_have_been_sent"):
+                self._progress(
+                    request_id,
+                    "outcome_unknown",
+                    "Migration was interrupted after destination commit may have been sent; source family remains stopped",
+                    error="controller restarted while destination outcome was uncertain",
+                    fields={"destination_committed": False},
+                )
+            else:
+                restore_errors = self._restore_alive(record.get("alive_ids", []))
+                message = "Migration interrupted by controller restart"
+                error = "controller restarted before destination commit was sent"
+                if restore_errors:
+                    message += "; some source agents could not be restored"
+                    error += "; " + "; ".join(restore_errors)
+                self._progress(
+                    request_id,
+                    "interrupted",
+                    message,
+                    error=error,
+                    fields={"destination_committed": False},
+                )
+            changed = True
+        if changed:
+            self.controller.refresh()
+
     async def migrate(
         self,
         selected_id: str | UUID,
         options: FamilyMigrationRequest,
         federation,
         authorization: str = "",
+        notify: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
+        record, created = await asyncio.to_thread(self.reserve, selected_id, options)
+        if not created:
+            if record.get("status") == "completed":
+                return record["result"]
+            raise RuntimeError("migration request is already in progress or requires inspection")
+        return await self.run(options, federation, authorization, notify)
+
+    async def run(
+        self,
+        options: FamilyMigrationRequest,
+        federation,
+        authorization: str = "",
+        notify: Callable[[], Awaitable[None]] | None = None,
+    ) -> dict[str, Any]:
+        """Execute a durably queued migration without blocking the event loop."""
         request_id = str(options.request_id)
         destination_authorization = (
             options.destination_authorization.get_secret_value() or authorization
         )
-        identity = options.model_dump(mode="json", exclude={"destination_authorization"})
-        payload_hash = _digest(_json(identity))
-        with self._lock():
-            existing = self._read_record(request_id)
-            if existing is not None:
-                if existing.get("payload_hash") != payload_hash:
-                    raise RuntimeError("request ID already belongs to different migration options")
-                if existing.get("status") == "completed":
-                    return existing["result"]
-                raise RuntimeError(
-                    "migration request is already in progress or requires inspection"
-                )
-            family = expand_family(self.store, selected_id)
-            record = {
-                "version": VERSION,
-                "request_id": request_id,
-                "payload_hash": payload_hash,
-                "destination_node": options.destination_node,
-                "agent_ids": [str(a.id) for a in family],
-                "status": "stopping",
-                "updated_at": now().isoformat(),
-            }
-            self._save_record(record)
-        alive = {str(agent.id) for agent in family if self.controller.processes.alive(agent)}
+        record = await asyncio.to_thread(self.get, request_id)
+        family_ids = list(record["agent_ids"])
+        family = [await asyncio.to_thread(self.store.get, agent_id) for agent_id in family_ids]
+        alive = {
+            str(agent.id)
+            for agent in family
+            if await asyncio.to_thread(self.controller.processes.alive, agent)
+        }
         stopped: list[str] = []
         package: Path | None = None
         committed = False
-        restart_safe = True
+        commit_may_have_been_sent = False
+
+        async def progress(stage: str, message: str, **fields: Any) -> None:
+            await asyncio.to_thread(self._progress, request_id, stage, message, **fields)
+            if notify is not None:
+                await notify()
+
         try:
+            await progress(
+                "stopping",
+                "Stopping source family",
+                fields={
+                    "alive_ids": [agent_id for agent_id in family_ids if agent_id in alive],
+                    "commit_may_have_been_sent": False,
+                    "destination_committed": False,
+                },
+            )
             for agent in reversed(family):
-                if str(agent.id) in alive:
-                    self.controller.stop(str(agent.id))
-                    stopped.append(str(agent.id))
-            package, size, sha = self._build_package(
-                [self.store.get(a.id) for a in family], alive, request_id
+                agent_id = str(agent.id)
+                if agent_id in alive:
+                    await asyncio.to_thread(self.controller.stop, agent_id)
+                    stopped.append(agent_id)
+
+            await progress("packaging", "Packaging family state")
+            package, size, sha = await asyncio.to_thread(
+                lambda: self._build_package(
+                    [self.store.get(agent_id) for agent_id in family_ids], alive, request_id
+                )
+            )
+            await progress(
+                "transferring",
+                "Transferring migration package",
+                bytes_done=0,
+                bytes_total=size,
             )
             begin = MigrationBegin(
                 request_id=options.request_id,
@@ -745,11 +1084,12 @@ class FamilyMigrations:
                 destination_authorization,
             )
             if int(response.get("status", 500)) not in {200, 201}:
-                raise RuntimeError("destination refused migration package")
-            offset = json.loads(response["_body"])["offset"]
+                raise self._destination_error(response, "destination refused migration package")
+            offset = int(json.loads(response["_body"])["offset"])
+            last_notice = asyncio.get_running_loop().time()
             with package.open("rb") as stream:
                 stream.seek(offset)
-                while block := stream.read(CHUNK_BYTES):
+                while block := await asyncio.to_thread(stream.read, CHUNK_BYTES):
                     body = _json({"offset": offset, "data": base64.b64encode(block).decode()})
                     response = await federation.request(
                         options.destination_node,
@@ -760,9 +1100,33 @@ class FamilyMigrations:
                         destination_authorization,
                     )
                     if int(response.get("status", 500)) != 200:
-                        raise RuntimeError("destination rejected migration chunk")
-                    offset = json.loads(response["_body"])["offset"]
-            restart_safe = False  # A lost commit response must never create two live families.
+                        raise self._destination_error(
+                            response, "destination rejected migration chunk"
+                        )
+                    offset = int(json.loads(response["_body"])["offset"])
+                    current = asyncio.get_running_loop().time()
+                    should_notify = offset >= size or current - last_notice >= 0.5
+                    await asyncio.to_thread(
+                        self._progress,
+                        request_id,
+                        "transferring",
+                        f"Transferred {offset} of {size} bytes",
+                        bytes_done=offset,
+                        bytes_total=size,
+                    )
+                    if should_notify and notify is not None:
+                        await notify()
+                        last_notice = current
+
+            await progress(
+                "committing",
+                "Committing family on destination",
+                bytes_done=size,
+                bytes_total=size,
+                fields={"commit_may_have_been_sent": True},
+            )
+            commit_may_have_been_sent = True
+            commit_error: RuntimeError | None = None
             try:
                 response = await federation.request(
                     options.destination_node,
@@ -772,11 +1136,13 @@ class FamilyMigrations:
                     b"",
                     destination_authorization,
                 )
-                destination = (
-                    json.loads(response["_body"])
-                    if int(response.get("status", 500)) == 200
-                    else None
-                )
+                if int(response.get("status", 500)) == 200:
+                    destination = json.loads(response["_body"])
+                else:
+                    commit_error = self._destination_error(
+                        response, "destination did not commit migration"
+                    )
+                    destination = None
             except Exception:
                 destination = None
             if destination is None:
@@ -799,50 +1165,86 @@ class FamilyMigrations:
                 if status_record and status_record.get("status") == "committed":
                     destination = status_record.get("result")
                 elif status_record and status_record.get("status") == "receiving":
-                    restart_safe = True
-                    raise RuntimeError("destination did not commit migration")
+                    commit_may_have_been_sent = False
+                    await asyncio.to_thread(
+                        self._progress,
+                        request_id,
+                        "committing",
+                        "Destination confirmed commit was not applied",
+                        fields={"commit_may_have_been_sent": False},
+                    )
+                    raise commit_error or RuntimeError("destination did not commit migration")
                 else:
+                    await progress(
+                        "outcome_unknown",
+                        "Destination commit outcome is unknown; source family remains stopped",
+                    )
                     raise RuntimeError(
                         "destination commit outcome is unknown; source family remains stopped"
                     )
-            if destination.get("status") != "committed" or destination.get("agent_ids") != [
-                str(a.id) for a in family
-            ]:
+            if destination.get("status") != "committed" or destination.get("agent_ids") != family_ids:
                 raise RuntimeError("destination commit receipt does not match the complete family")
             committed = True
-            for agent in reversed(family):
-                current = self.store.get(agent.id)
-                if self.controller.processes.alive(current):
-                    raise RuntimeError("source agent became alive after destination commit")
-                self.controller.files.forget(agent.id)
-                self.store.remove(agent.id)
-            result = {
-                "request_id": request_id,
-                "status": "completed",
-                "destination": destination,
-                "removed_from_source": [str(a.id) for a in family],
-            }
             with self._lock():
-                record.update(status="completed", result=result, updated_at=now().isoformat())
-                self._save_record(record)
-            self.controller.refresh()
-            return result
-        except Exception as exc:
-            if not committed and restart_safe:
-                for agent_id in reversed(stopped):
-                    try:
-                        self.controller.wake(agent_id, "")
-                    except Exception:
-                        pass
-            with self._lock():
+                record = self._read_record(request_id) or record
                 record.update(
-                    status="failed",
-                    error=str(exc)[:1024],
-                    destination_committed=committed,
+                    status="cleaning_source",
+                    stage="cleaning_source",
+                    message="Removing committed source family",
+                    destination=destination,
+                    destination_committed=True,
+                    cleanup_remaining=list(reversed(family_ids)),
+                    cleanup_removed=[],
                     updated_at=now().isoformat(),
                 )
+                record.pop("error", None)
                 self._save_record(record)
+            if notify is not None:
+                await notify()
+
+            result = await asyncio.to_thread(self._cleanup_committed, request_id)
+            if notify is not None:
+                await notify()
+            return result
+        except BaseException as exc:
+            current = await asyncio.to_thread(self.get, request_id)
+            outcome_unknown = current.get("stage") == "outcome_unknown"
+            cancelled = isinstance(exc, asyncio.CancelledError)
+            restore_errors: list[str] = []
+            if not committed and not commit_may_have_been_sent:
+                restore_errors = await asyncio.to_thread(
+                    self._restore_alive, list(current.get("alive_ids", []))
+                )
+            if not outcome_unknown and not committed:
+                if commit_may_have_been_sent:
+                    await asyncio.to_thread(
+                        self._progress,
+                        request_id,
+                        "outcome_unknown",
+                        "Destination commit outcome is unknown; source family remains stopped",
+                        error="migration task was interrupted after commit may have been sent"
+                        if cancelled
+                        else str(exc),
+                        fields={"destination_committed": False},
+                    )
+                else:
+                    stage = "interrupted" if cancelled else "failed"
+                    message = "Family migration interrupted" if cancelled else "Family migration failed"
+                    error = "migration task was cancelled" if cancelled else str(exc)
+                    if restore_errors:
+                        message += "; some source agents could not be restored"
+                        error += "; " + "; ".join(restore_errors)
+                    await asyncio.to_thread(
+                        self._progress,
+                        request_id,
+                        stage,
+                        message,
+                        error=error,
+                        fields={"destination_committed": False},
+                    )
+            if notify is not None:
+                await notify()
             raise
         finally:
             if package is not None:
-                package.unlink(missing_ok=True)
+                await asyncio.to_thread(package.unlink, missing_ok=True)

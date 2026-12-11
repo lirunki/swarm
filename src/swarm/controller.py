@@ -71,6 +71,7 @@ class Controller:
         self.messages = Messages(self)
         self.restarts = Restarts(self)
         self.state: dict = {}
+        self.background_activities: Callable[[], list[dict[str, Any]]] = lambda: []
         self.fingerprint = ""
         self.snapshot_fingerprint = ""
 
@@ -804,8 +805,14 @@ class Controller:
             except StarredTabsCorrupt:
                 starred_tabs_error = "Saved starred tabs could not be read"
                 errors["starred-tabs.json"] = starred_tabs_error
+            try:
+                background_activities = self.background_activities()
+            except (OSError, ValueError):
+                background_activities = []
+                errors["background-activities"] = "Background activities could not be read"
             self.state = {
                 "restart_jobs": restart_jobs,
+                "background_activities": background_activities,
                 "notifications": notifications,
                 "agents": entries,
                 "agent_groups": agent_groups,

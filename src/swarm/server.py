@@ -210,6 +210,7 @@ def create_app(
     session_editor = SessionEditor(meta_compactor)
     agent_archives = AgentArchives(meta_compactor)
     family_migrations = FamilyMigrations(controller)
+    migration_tasks: dict[str, asyncio.Task] = {}
 
     def cleanup_archived_agent(agent_id: str) -> None:
         # The verified ZIP owns any selected bytes before this callback runs. Cleanup is
@@ -274,6 +275,7 @@ def create_app(
                 await asyncio.to_thread(controller.recover)
             else:
                 await asyncio.to_thread(controller.refresh)
+            await asyncio.to_thread(family_migrations.recover)
             task = asyncio.create_task(monitor())
             relay_settings.start()
             try:
@@ -281,7 +283,9 @@ def create_app(
             finally:
                 await relay_settings.close()
                 task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+                for migration_task in migration_tasks.values():
+                    migration_task.cancel()
+                await asyncio.gather(task, *migration_tasks.values(), return_exceptions=True)
                 await asyncio.to_thread(app.state.browser_registry.close)
                 await asyncio.to_thread(app.state.remote_browser.close)
                 await asyncio.to_thread(meta_compactor.close)
@@ -295,6 +299,7 @@ def create_app(
     app.state.products = products
     app.state.uploads = uploads
     app.state.family_migrations = family_migrations
+    app.state.migration_tasks = migration_tasks
     app.state.meta_compactor = meta_compactor
     app.state.tool_input_compactor = tool_input_compactor
     app.state.output_repair = output_repair
@@ -1069,14 +1074,40 @@ def create_app(
             headers["Content-Disposition"] = result["content_disposition"]
         return Response(content, status_code=int(result.get("status", 502)), headers=headers)
 
-    @app.post("/api/agents/{agent_id}/migrate-family")
+    @app.post("/api/agents/{agent_id}/migrate-family", status_code=202)
     async def migrate_family(agent_id: UUID, options: FamilyMigrationRequest, request: Request):
         require_browser_operator(request)
         if not federation:
             raise HTTPException(status_code=409, detail="federation is not configured")
-        result = await family_migrations.migrate(str(agent_id), options, federation)
+        record, created = await asyncio.to_thread(family_migrations.reserve, str(agent_id), options)
+        await asyncio.to_thread(controller.refresh)
         await broadcast()
-        return result
+        request_id = str(options.request_id)
+        if created:
+            async def notify_migration() -> None:
+                await asyncio.to_thread(controller.refresh)
+                try:
+                    await broadcast()
+                except Exception:
+                    log.exception("Migration %s persisted progress; deferred broadcast", request_id)
+
+            async def run_migration() -> None:
+                try:
+                    await family_migrations.run(options, federation, notify=notify_migration)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    log.exception("Family migration %s failed", request_id)
+                finally:
+                    migration_tasks.pop(request_id, None)
+
+            migration_tasks[request_id] = asyncio.create_task(run_migration())
+        return {
+            "request_id": request_id,
+            "status": record["status"],
+            "stage": record.get("stage", record["status"]),
+            "created": created,
+        }
 
     @app.post("/api/family-migrations/incoming", status_code=201)
     async def begin_family_migration(options: MigrationBegin, request: Request):

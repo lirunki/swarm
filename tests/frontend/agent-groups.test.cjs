@@ -141,7 +141,9 @@ test('backend migration menu uses a modal warning and sends its worktree options
   assert.equal(await moving, true);
   assert.deepEqual(t.moves, [{source: 'one', destination: 'a', family_ids: ['child', 'root', 'sibling'],
     create_worktrees: true, destination_folder: '/srv/migrated/families'}]);
-  assert.deepEqual([...t.controller.selectedIDs], [], 'successful migration clears the source selection');
+  assert.deepEqual([...t.controller.selectedIDs], [], 'POST acceptance clears the source selection');
+  assert.equal(t.controller.busy, false, 'POST acceptance releases migration controls immediately');
+  assert.deepEqual(t.toasts, ['Migration started.']);
 
   const failed = fixture(undefined, {backends, moveFamilies: async () => { throw Error('destination rejected migration'); }});
   failed.controller.selectFamily('root');

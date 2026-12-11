@@ -493,6 +493,8 @@
           create_worktrees: options.create_worktrees, destination_folder: options.destination_folder});
         if (!this.mutationCurrent(snapshot)) { this.transitionStaleContext(snapshot); return false; }
         this.clearSelection();
+        this.setBusy(false);
+        this.toast('Migration started.');
         return true;
       } catch (error) {
         if (!this.mutationCurrent(snapshot)) { this.transitionStaleContext(snapshot); return false; }

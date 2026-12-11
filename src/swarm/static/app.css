@@ -106,6 +106,7 @@ dialog{width:min(520px,calc(100vw - 32px));max-height:90dvh;overflow:auto;backgr
 .mission-toolbar>.actions>button,.mission-toolbar #add-menu-button{height:41px;font-size:13px}
 .hierarchy-note:not(.sr-only){margin:0 0 12px;font-size:11px}
 #dashboard>.page-footer{margin-top:auto;padding-top:30px;align-items:center;min-width:0}
+#background-activity{flex-shrink:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:auto;padding:10px 0 0;color:var(--muted);font-size:11px}#background-activity.failed{color:var(--danger)}#background-activity:not([hidden])+.page-footer{margin-top:0;padding-top:8px}
 .page-footer #home-path{max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:650px){
   #dashboard{padding:16px 14px 10px}
