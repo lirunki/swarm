@@ -895,6 +895,23 @@ function renderAgentFolders(matching, includeEmpty = true) {
   }
   container.hidden=!container.childNodes.length;
 }
+function renderBackgroundActivity(activities, target = $('#background-activity')) {
+  if (!target) return;
+  const values = Array.isArray(activities) ? activities.filter(value => value && typeof value === 'object') : [];
+  const activity = values.reduce((newest, value) => {
+    const time = Date.parse(value.updated_at || value.created_at || '');
+    const newestTime = Date.parse(newest?.updated_at || newest?.created_at || '');
+    return !newest || (!Number.isFinite(time) && !Number.isFinite(newestTime)) || (Number.isFinite(time) && (!Number.isFinite(newestTime) || time >= newestTime)) ? value : newest;
+  }, null);
+  if (!activity) { target.hidden = true; target.textContent = ''; target.className = ''; target.removeAttribute?.('title'); return; }
+  const failed = activity.failed === true || activity.status === 'failed' || !!activity.error;
+  const label = activity.message || activity.text || activity.activity || activity.label || activity.title || 'Background activity';
+  const detail = activity.error || activity.detail || activity.title || label;
+  target.textContent = String(label);
+  target.className = `background-activity${failed ? ' failed' : ''}`;
+  target.title = String(detail);
+  target.hidden = false;
+}
 function render() {
   agentArchivesController?.sync();bulkAgentArchiveController?.sync();
   if(typeof remoteBrowserController!=='undefined')remoteBrowserController?.setContext();
@@ -902,6 +919,7 @@ function render() {
   agentLimitsController?.setState(state.agent_limits,state.federation_offline?'Owning Swarm is offline.':state.agent_limits_error);
   groupingModeController?.setState(state.grouping_settings,state.federation_offline?'Owning Swarm is offline.':state.grouping_settings_error);
   $('#home-path').textContent = state.home ? `${state.home}/agents` : '~/.swarm/agents';
+  renderBackgroundActivity(state.background_activities);
   $('#agent-count').textContent = state.agents.length;
   const health = $('#health'); health.replaceChildren();
   for (const name of ['tmux', 'pi']) health.append(node('span', `health-pill${state.health[name] ? '' : ' bad'}`, `${state.health[name] ? '●' : '○'} ${name}`));
