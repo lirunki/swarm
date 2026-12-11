@@ -61,6 +61,17 @@ test('local and remote tokens stay separated and concurrent requests coalesce ea
   assert.equal(calls.some(call => /password|TOKEN/.test(call.url)), false);
 });
 
+test('authorization returns the target bearer token without mixing local and remote credentials', async () => {
+  const t = fixture(call => {
+    if (call.url === '/api/auth/status') return response(200, {required: false});
+    if (call.url.endsWith('/proxy/api/auth/status')) return response(200, {required: true});
+    if (call.url.endsWith('/proxy/api/auth/login')) return response(200, {token: 'DESTINATION'});
+    throw Error(`unexpected ${call.url}`);
+  }, {prompt: async () => 'destination-password'});
+  assert.equal(await t.client.authorization('beta'), 'Bearer DESTINATION');
+  assert.equal(await t.client.authorization('local'), '');
+});
+
 test('cancel rejects all coalesced waiters once without an automatic prompt loop', async () => {
   let prompts = 0;
   const {client, calls} = fixture(call => {

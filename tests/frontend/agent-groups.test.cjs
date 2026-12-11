@@ -44,7 +44,7 @@ const agents = [
 function fixture(handler = async (path, method, body) => ({revision: body.revision + 1, groups: [], assignments: {}}), options = {}) {
   const ids = ['group-selection-bar', 'group-selection-count', 'group-selection-open', 'group-selection-clear', 'group-context-menu',
     'grouping-submenu-button', 'grouping-submenu', 'family-move-dialog', 'family-move-summary', 'family-move-create-worktrees',
-    'family-move-destination', 'family-move-cancel', 'family-move-submit'];
+    'family-move-destination', 'family-move-destination-name', 'family-move-placement', 'family-move-browse', 'family-move-cancel', 'family-move-submit'];
   const nodes = Object.fromEntries(ids.map(id => [`#${id}`, new Element(id.includes('button') || id.endsWith('open') || id.endsWith('clear') ? 'button' : 'div')]));
   let source = 'one', generation = 1; const calls = [], changes = [], toasts = [], moves = [];
   const controller = new AgentGroupsController({
@@ -52,6 +52,7 @@ function fixture(handler = async (path, method, body) => ({revision: body.revisi
     api: async (...args) => { calls.push(args); return handler(...args); }, currentSwarm: () => source, currentGeneration: () => generation,
     onChanged: async (...values) => changes.push(values), onOpenGroup: (...values) => { fixture.opened = values; },
     backends: options.backends || (() => []), moveFamilies: async value => { moves.push(value); return options.moveFamilies?.(value); },
+    browseFolder: options.browseFolder || (async () => null),
     prompt: options.prompt || (() => 'Group A'), confirm: options.confirm || (() => true), toast: text => toasts.push(text),
     requestTimeout: options.requestTimeout ?? 20000,
   });
@@ -132,6 +133,9 @@ test('backend migration menu uses a modal warning and sends its worktree options
   assert.equal(t.nodes['#family-move-dialog'].open, true);
   assert.match(t.nodes['#family-move-summary'].textContent, /you will move backends/);
   assert.equal(t.nodes['#family-move-create-worktrees'].checked, true, 'worktree recreation defaults on');
+  assert.match(t.nodes['#family-move-placement'].textContent, /<selected parent>\/ <current workspace name>|<selected parent>\/<current workspace name>/);
+  t.nodes['#family-move-submit'].click();
+  assert.equal(t.nodes['#family-move-dialog'].open, true, 'a blank destination is rejected');
   t.nodes['#family-move-destination'].value = ' /srv/migrated/families ';
   t.nodes['#family-move-submit'].click();
   assert.equal(await moving, true);
@@ -151,10 +155,22 @@ test('backend migration menu uses a modal warning and sends its worktree options
   assert.deepEqual([...failed.controller.selectedIDs].sort(), ['child', 'root', 'sibling'], 'failure preserves the complete selection');
   assert.deepEqual(failed.toasts, ['destination rejected migration']);
 
+  const browsed = [];
+  const browser = fixture(undefined, {backends, browseFolder: async (backend, path) => { browsed.push([backend.id, path]); return '/srv/from-browser'; }});
+  browser.controller.selectFamily('root');
+  const browsing = browser.controller.moveToBackend({id: 'a', name: 'Alpha', online: true});
+  browser.nodes['#family-move-destination'].value = '/start'; browser.nodes['#family-move-browse'].click(); await tick();
+  assert.deepEqual(browsed, [['a', '/start']]); assert.equal(browser.nodes['#family-move-destination'].value, '/srv/from-browser');
+  browser.nodes['#family-move-cancel'].click(); assert.equal(await browsing, false);
+
   const cancelled = fixture(undefined, {backends}); cancelled.controller.selectFamily('root');
   const cancelling = cancelled.controller.moveToBackend({id: 'a', name: 'Alpha', online: true});
   cancelled.nodes['#family-move-cancel'].click();
   assert.equal(await cancelling, false); assert.deepEqual(cancelled.moves, []);
+
+  const multiple = fixture(undefined, {backends}); multiple.controller.selectFamily('root'); multiple.controller.selectFamily('other');
+  assert.equal(await multiple.controller.moveToBackend({id: 'a', name: 'Alpha', online: true}), false);
+  assert.deepEqual(multiple.toasts, ['Move one agent family at a time.']);
 });
 
 test('toolbar opens the grouping submenu and cards provide keyboard context-menu focus', () => {

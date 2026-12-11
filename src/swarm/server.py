@@ -1071,10 +1071,7 @@ def create_app(
         require_browser_operator(request)
         if not federation:
             raise HTTPException(status_code=409, detail="federation is not configured")
-        authorization = request.headers.get("x-swarm-authorization", "")
-        if not authorization:
-            raise HTTPException(status_code=401, detail="destination authorization is required")
-        result = await family_migrations.migrate(str(agent_id), options, federation, authorization)
+        result = await family_migrations.migrate(str(agent_id), options, federation)
         await broadcast()
         return result
 

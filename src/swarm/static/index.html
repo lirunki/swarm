@@ -114,9 +114,10 @@
   <dialog id="family-move-dialog" aria-labelledby="family-move-title" aria-describedby="family-move-summary">
     <header class="dialog-head"><h2 id="family-move-title">Move backend families</h2></header>
     <p id="family-move-summary"></p>
-    <label class="checkbox"><input id="family-move-create-worktrees" type="checkbox" checked>Recreate Git worktrees on the destination backend</label>
-    <label for="family-move-destination">Destination folder<input id="family-move-destination" type="text" autocomplete="off" placeholder="Leave blank to use the destination default"></label>
-    <p class="hint">Review the destination before continuing. Existing source worktrees are not removed by this choice.</p>
+    <label class="checkbox"><input id="family-move-create-worktrees" type="checkbox" checked>Create transferred workspaces on the destination Swarm</label>
+    <label for="family-move-destination">Destination parent folder on <span id="family-move-destination-name">the selected Swarm</span><span class="picker-row"><input id="family-move-destination" type="text" autocomplete="off" required placeholder="/srv/swarm-worktrees"><button id="family-move-browse" type="button">Browse…</button></span></label>
+    <p id="family-move-placement" class="hint"></p>
+    <p class="hint">The selected parent folder must already exist. Source workspace folders remain on disk; after a successful commit, the migrated agent records are removed from the source Swarm.</p>
     <footer class="dialog-footer"><button id="family-move-cancel" type="button">Cancel</button><button id="family-move-submit" type="button" class="primary">Move families</button></footer>
   </dialog>
 
@@ -409,8 +410,8 @@
   </dialog>
 
   <dialog id="folder-dialog" class="wide-dialog">
-    <header class="dialog-head"><div><div class="eyebrow">SERVER FILESYSTEM</div><h2>Select working folder</h2></div><button type="button" class="icon-button" data-close aria-label="Close">×</button></header>
-    <p class="hint">This browser shows directories visible to the machine running Swarm.</p>
+    <header class="dialog-head"><div><div class="eyebrow">SERVER FILESYSTEM</div><h2 id="folder-dialog-title">Select working folder</h2></div><button type="button" class="icon-button" data-close aria-label="Close">×</button></header>
+    <p id="folder-dialog-hint" class="hint">This browser shows directories visible to the machine running Swarm.</p>
     <div class="folder-browser-toolbar"><button id="folder-parent" type="button">↑ Parent</button><code id="folder-browser-path"></code></div>
     <div id="folder-browser-list" class="folder-browser-list" role="listbox" aria-label="Server folders"></div>
     <p id="folder-browser-message" class="form-error" role="alert"></p>

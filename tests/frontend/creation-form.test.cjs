@@ -15,7 +15,8 @@ test('new-agent form uses discovered model and folder selectors', () => {
   assert.doesNotMatch(createForm, /<input name="(?:folder|model)"/);
   assert.match(html, /id="folder-dialog"/);
   assert.match(source, /api\('\/api\/config\/models'\)/);
-  assert.match(source, /api\(`\/api\/folders/);
+  assert.match(source, /folderBrowserApiPath/);
+  assert.match(source, /localApi\(folderBrowserApiPath\(folderBrowserSwarm,path\)\)/);
   assert.match(source, /new Set\(state\.agents\.map\(agent => agent\.folder\)/);
 });
 

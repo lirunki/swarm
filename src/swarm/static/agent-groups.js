@@ -149,10 +149,10 @@
   class AgentGroupsController {
     constructor({query = selector => root.document.querySelector(selector), create = defaultCreate, api,
       currentSwarm = () => 'local', currentGeneration = () => 0, onChanged = async () => {}, onOpenGroup = () => {},
-      backends = () => [], moveFamilies = async () => {},
+      backends = () => [], moveFamilies = async () => {}, browseFolder = async () => null,
       confirm = text => root.confirm(text), prompt = (text, initial) => root.prompt(text, initial), toast = () => {},
       requestTimeout = 20000} = {}) {
-      Object.assign(this, {query, create, api, currentSwarm, currentGeneration, onChanged, onOpenGroup, backends, moveFamilies, confirm, prompt, toast, requestTimeout});
+      Object.assign(this, {query, create, api, currentSwarm, currentGeneration, onChanged, onOpenGroup, backends, moveFamilies, browseFolder, confirm, prompt, toast, requestTimeout});
       this.agents = []; this.projection = normalizedProjection(null); this.projectionValid = false; this.error = null;
       this.index = familyIndex([]); this.selectedIDs = new Set(); this.cards = new Map(); this.busy = false; this.operation = 0;
       this.source = currentSwarm(); this.generation = currentGeneration();
@@ -162,7 +162,8 @@
       this.submenu = query('#grouping-submenu');
       this.moveDialog = query('#family-move-dialog'); this.moveSummary = query('#family-move-summary');
       this.moveWorktrees = query('#family-move-create-worktrees'); this.moveDestination = query('#family-move-destination');
-      this.moveCancel = query('#family-move-cancel'); this.moveSubmit = query('#family-move-submit'); this.pendingMove = null;
+      this.moveDestinationName = query('#family-move-destination-name'); this.movePlacement = query('#family-move-placement');
+      this.moveBrowse = query('#family-move-browse'); this.moveCancel = query('#family-move-cancel'); this.moveSubmit = query('#family-move-submit'); this.pendingMove = null; this.pendingBackend = null;
       this.menu?.setAttribute?.('role', 'menu'); this.submenu?.setAttribute?.('role', 'menu');
       this.submenuButton?.setAttribute?.('role', 'menuitem'); this.submenuButton?.setAttribute?.('aria-haspopup', 'menu');
       this.submenuButton?.setAttribute?.('aria-expanded', 'false');
@@ -170,10 +171,19 @@
       this.clearButton?.addEventListener('click', () => this.clearSelection());
       this.submenuButton?.addEventListener('click', event => { event?.stopPropagation?.(); this.toggleSubmenu(); });
       this.moveCancel?.addEventListener('click', () => this.finishMoveDialog(null));
-      this.moveSubmit?.addEventListener('click', () => this.finishMoveDialog({
-        create_worktrees: !!this.moveWorktrees?.checked,
-        destination_folder: String(this.moveDestination?.value || '').trim(),
-      }));
+      this.moveBrowse?.addEventListener('click', async () => {
+        const backend = this.pendingBackend; if (!backend || !this.pendingMove) return;
+        try {
+          const value = await this.browseFolder(backend, String(this.moveDestination?.value || '').trim());
+          if (value && this.pendingMove && this.pendingBackend?.id === backend.id) this.moveDestination.value = value;
+        } catch (error) { this.toast(error?.message || 'Could not browse destination folders.'); }
+      });
+      this.moveWorktrees?.addEventListener('change', () => this.updateMovePlacement());
+      this.moveSubmit?.addEventListener('click', () => {
+        const destination = String(this.moveDestination?.value || '').trim();
+        if (!destination) { this.moveDestination?.focus?.(); this.moveDestination?.reportValidity?.(); return; }
+        this.finishMoveDialog({create_worktrees: !!this.moveWorktrees?.checked, destination_folder: destination});
+      });
       this.moveDialog?.addEventListener('cancel', event => { event.preventDefault?.(); this.finishMoveDialog(null); });
       this.moveDialog?.addEventListener('close', () => { if (this.pendingMove) this.finishMoveDialog(null, false); });
       const dismissOutside = event => { if (this.menuOpen() && !this.menu?.contains?.(event.target)) this.closeMenu(); };
@@ -449,23 +459,33 @@
 
     finishMoveDialog(value, close = true) {
       const pending = this.pendingMove; if (!pending) return;
-      this.pendingMove = null;
+      this.pendingMove = null; this.pendingBackend = null;
       if (close && this.moveDialog?.open) this.moveDialog.close();
       pending(value);
+    }
+
+    updateMovePlacement() {
+      if (!this.movePlacement) return;
+      this.movePlacement.textContent = this.moveWorktrees?.checked
+        ? 'Each transferred workspace is created at <selected parent>/<current workspace name>. The final workspace folder must not already exist.'
+        : 'Swarm reuses an existing workspace at <selected parent>/<current workspace name>. Git workspaces must be clean and at the transferred HEAD.';
     }
 
     confirmBackendMove(backend, familyCount) {
       if (!this.moveDialog?.showModal || !this.moveWorktrees || !this.moveDestination) return Promise.resolve(null);
       if (this.pendingMove) this.finishMoveDialog(null);
       if (this.moveSummary) this.moveSummary.textContent = `To move ${familyCount} selected family unit${familyCount === 1 ? '' : 's'} to “${backend.name || backend.id}”, you will move backends for every agent in those families.`;
-      this.moveWorktrees.checked = true; this.moveDestination.value = '';
+      if (this.moveDestinationName) this.moveDestinationName.textContent = `“${backend.name || backend.id}”`;
+      this.moveWorktrees.checked = true; this.moveDestination.value = ''; this.pendingBackend = backend; this.updateMovePlacement();
       this.moveDialog.showModal(); this.moveDestination.focus?.();
       return new Promise(resolve => { this.pendingMove = resolve; });
     }
 
     async moveToBackend(backend) {
       const snapshot = this.snapshot(true); if (!snapshot || !backend || !validId(backend.id) || backend.id === snapshot.source || backend.online === false) return false;
-      const options = await this.confirmBackendMove(backend, this.selectedFamilies().length);
+      const familyCount = this.selectedFamilies().length;
+      if (familyCount !== 1) { this.toast('Move one agent family at a time.'); return false; }
+      const options = await this.confirmBackendMove(backend, familyCount);
       if (!options || !this.mutationCurrent(snapshot)) return false;
       this.setBusy(true);
       try {

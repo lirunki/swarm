@@ -24,7 +24,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from .files import MAX_AGENT_FILES, FileIndex, FileReference
 from .models import Agent, now
@@ -44,6 +44,7 @@ class FamilyMigrationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: UUID
     destination_node: str = Field(min_length=1, max_length=128)
+    destination_authorization: SecretStr = SecretStr("")
     create_worktrees: bool
     destination_folder: str = Field(min_length=1, max_length=4096)
 
@@ -686,10 +687,14 @@ class FamilyMigrations:
         selected_id: str | UUID,
         options: FamilyMigrationRequest,
         federation,
-        authorization: str,
+        authorization: str = "",
     ) -> dict[str, Any]:
         request_id = str(options.request_id)
-        payload_hash = _digest(_json(options.model_dump(mode="json")))
+        destination_authorization = (
+            options.destination_authorization.get_secret_value() or authorization
+        )
+        identity = options.model_dump(mode="json", exclude={"destination_authorization"})
+        payload_hash = _digest(_json(identity))
         with self._lock():
             existing = self._read_record(request_id)
             if existing is not None:
@@ -737,7 +742,7 @@ class FamilyMigrations:
                 "/api/family-migrations/incoming",
                 "",
                 _json(begin.model_dump(mode="json")),
-                authorization,
+                destination_authorization,
             )
             if int(response.get("status", 500)) not in {200, 201}:
                 raise RuntimeError("destination refused migration package")
@@ -752,7 +757,7 @@ class FamilyMigrations:
                         f"/api/family-migrations/incoming/{request_id}/chunks",
                         "",
                         body,
-                        authorization,
+                        destination_authorization,
                     )
                     if int(response.get("status", 500)) != 200:
                         raise RuntimeError("destination rejected migration chunk")
@@ -765,7 +770,7 @@ class FamilyMigrations:
                     f"/api/family-migrations/incoming/{request_id}/commit",
                     "",
                     b"",
-                    authorization,
+                    destination_authorization,
                 )
                 destination = (
                     json.loads(response["_body"])
@@ -782,7 +787,7 @@ class FamilyMigrations:
                         f"/api/family-migrations/{request_id}",
                         "",
                         b"",
-                        authorization,
+                        destination_authorization,
                     )
                     status_record = (
                         json.loads(status_response["_body"])

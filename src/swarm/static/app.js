@@ -11,7 +11,7 @@ let federationNodes = new Map(), federationRestored = false;
 let notificationsInbox = null, pendingNotificationReveal = null, notificationHighlightTimer = null;
 let selectedSession = null, sessionData = [], wakeId = null, editId = null;
 let selectedGrokSession = null, grokSessionData = [], grokLoadSequence = 0;
-let folderBrowserPath = null, folderLoadSequence = 0;
+let folderBrowserPath = null, folderLoadSequence = 0, folderBrowserSwarm = 'local', folderBrowserSelect = null;
 let forgettingAgent = false, metaCompactingId = null, toolInputCompactingId = null;
 const toolOutputRepairRequests = new Map();
 const terminals = new Map();
@@ -753,11 +753,21 @@ async function mutateAgentGrouping(path,method,body) {
   catch(error){error.status ||= 400;throw error;}
 }
 async function moveBackendFamilies({source,destination,family_ids,create_worktrees,destination_folder}) {
-  if(!Array.isArray(family_ids)||!family_ids.length)throw Error('Select at least one agent family.');
+  if(!Array.isArray(family_ids)||!family_ids.length)throw Error('Select one agent family.');
+  const families=agentGroupsController?.selectedFamilies?.() || [];
+  if(families.length!==1)throw Error('Move one agent family at a time.');
+  let destinationNode=destination;
+  if(destination==='local'){
+    const settings=await localApi('/api/federation/settings');
+    destinationNode=settings.relay_node_id;
+    if(!destinationNode)throw Error('The local Swarm has no relay node ID.');
+  }
+  const destinationAuthorization=browserAuth?.authorization ? await browserAuth.authorization(destination) : '';
   const id=encodeURIComponent(family_ids[0]);
   const path=`/api/agents/${id}/migrate-family`;
   const endpoint=source==='local'?path:`/api/federation/${encodeURIComponent(source)}/proxy${path}`;
-  return localApi(endpoint,'POST',{request_id:crypto.randomUUID(),destination_node:destination,create_worktrees,destination_folder});
+  return localApi(endpoint,'POST',{request_id:crypto.randomUUID(),destination_node:destinationNode,
+    destination_authorization:destinationAuthorization,create_worktrees,destination_folder});
 }
 
 async function primeBrowserGroupingSnapshot(source,generation) {
@@ -1469,11 +1479,15 @@ function updateWorktreeCreateFields() {
     ? 'Select the existing Git worktree to branch from. The destination is computed below.'
     : 'Browse existing folders or use Enter path… to create a folder, including any missing parents.';
 }
+const folderBrowserApiPath = (swarm, path) => {
+  const suffix=`/api/folders${path ? `?path=${encodeURIComponent(path)}` : ''}`;
+  return swarm==='local' ? suffix : `/api/federation/${encodeURIComponent(swarm)}/proxy${suffix}`;
+};
 async function loadFolderBrowser(path) {
   const sequence = ++folderLoadSequence, message = $('#folder-browser-message'); message.textContent = '';
   $('#folder-browser-list').replaceChildren(node('p', 'session-message', 'Reading server folders…'));
   try {
-    const data = await api(`/api/folders${path ? `?path=${encodeURIComponent(path)}` : ''}`);
+    const data = await localApi(folderBrowserApiPath(folderBrowserSwarm,path));
     if (sequence !== folderLoadSequence) return;
     folderBrowserPath = data.path; $('#folder-browser-path').textContent = data.path;
     $('#folder-parent').disabled = !data.parent; $('#folder-parent').dataset.path = data.parent || '';
@@ -1490,11 +1504,17 @@ async function loadFolderBrowser(path) {
     folderBrowserPath = null; $('#folder-browser-list').replaceChildren(); message.textContent = error.message;
   }
 }
-function openFolderBrowser() {
-  const selected = $('#create-form').elements.folder.value;
-  showDialog('#folder-dialog'); loadFolderBrowser(selected || null);
+function openFolderBrowser({swarm=activeSwarm,path=null,title='Select working folder',hint='This browser shows directories visible to the machine running Swarm.'}={}) {
+  folderBrowserSwarm=swarm; folderBrowserPath=null; $('#folder-dialog-title').textContent=title; $('#folder-dialog-hint').textContent=hint;
+  showDialog('#folder-dialog'); loadFolderBrowser(path || null);
+  return new Promise(resolve=>{folderBrowserSelect=resolve;});
 }
-$('#browse-folder').addEventListener('click', openFolderBrowser);
+$('#browse-folder').addEventListener('click', () => {
+  const select=$('#create-form').elements.folder;
+  void openFolderBrowser({swarm:activeSwarm,path:select.value}).then(value=>{
+    if(!value)return;addSelectOption(select,value).selected=true;updateWorktreeCreateFields();
+  });
+});
 $('#enter-folder-path').addEventListener('click', () => {
   const select = $('#create-form').elements.folder;
   const path = prompt('Working folder on the selected Swarm:', select.value)?.trim();
@@ -1507,9 +1527,9 @@ $('#enter-folder-path').addEventListener('click', () => {
 $('#folder-parent').addEventListener('click', event => loadFolderBrowser(event.currentTarget.dataset.path));
 $('#select-folder').addEventListener('click', () => {
   if (!folderBrowserPath) return;
-  const select = $('#create-form').elements.folder; addSelectOption(select, folderBrowserPath).selected = true;
-  $('#folder-dialog').close(); updateWorktreeCreateFields();
+  const resolve=folderBrowserSelect;folderBrowserSelect=null;$('#folder-dialog').close();resolve?.(folderBrowserPath);
 });
+$('#folder-dialog').addEventListener('close',()=>{const resolve=folderBrowserSelect;folderBrowserSelect=null;resolve?.(null);});
 $('#create-form').elements.folder.addEventListener('change', updateWorktreeCreateFields);
 $('#create-form').elements.create_worktree.addEventListener('change', updateWorktreeCreateFields);
 $('#create-form').elements.branch.addEventListener('input', updateWorktreeCreateFields);
@@ -1715,6 +1735,8 @@ notificationsInbox.start();
 agentGroupsController = new SwarmAgentGroups.AgentGroupsController({
   api:mutateAgentGrouping, currentSwarm:()=>activeSwarm,currentGeneration:()=>stateGeneration,toast:message=>toast(message,true),
   backends:onlineSwarmBackends,moveFamilies:moveBackendFamilies,
+  browseFolder:(backend,path)=>openFolderBrowser({swarm:backend.id,path,title:'Select destination parent folder',
+    hint:`Browsing folders on “${backend.name||backend.id}”. Select the existing parent under which workspace folders will be created or reused.`}),
   onOpenGroup:id=>openAgentGroup(id),
   onChanged:async(projection,options)=>{
     if(options?.refresh){await refresh();return;}

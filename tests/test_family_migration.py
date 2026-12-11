@@ -168,8 +168,10 @@ class LocalFederation:
     def __init__(self, destination, *, fail_commit=False):
         self.destination = destination
         self.fail_commit = fail_commit
+        self.authorizations = []
 
     async def request(self, node, method, path, query, body, authorization):
+        self.authorizations.append(authorization)
         try:
             if path == "/api/family-migrations/incoming":
                 result = self.destination.begin(MigrationBegin.model_validate_json(body))
@@ -227,6 +229,31 @@ def test_source_removes_only_after_destination_commit_and_restarts_on_failure(tm
     assert source.processes.running == {str(parent.id), str(child.id)}
     assert source.stops == [str(child.id), str(parent.id)]
     assert source.wakes == [str(parent.id), str(child.id)]
+
+
+def test_source_forwards_destination_authorization_from_request(tmp_path):
+    source = Controller(tmp_path / "source")
+    destination = Controller(tmp_path / "destination")
+    folder = repository(tmp_path / "repo")
+    parent = add_agent(source, folder, name="parent")
+    destination_root = tmp_path / "destination-worktrees"
+    destination_root.mkdir()
+    transport = LocalFederation(FamilyMigrations(destination))
+    request = FamilyMigrationRequest(
+        request_id=uuid4(),
+        destination_node="destination",
+        destination_authorization="Bearer destination-only",
+        create_worktrees=True,
+        destination_folder=str(destination_root),
+    )
+
+    result = asyncio.run(FamilyMigrations(source).migrate(parent.id, request, transport))
+
+    assert result["status"] == "completed"
+    assert transport.authorizations
+    assert set(transport.authorizations) == {"Bearer destination-only"}
+    record = FamilyMigrations(source).get(request.request_id)
+    assert "destination-only" not in json.dumps(record)
 
 
 def test_source_success_is_idempotent_and_deletes_children_first(tmp_path):

@@ -143,6 +143,12 @@
       return remote;
     }
 
+    async authorization(node) {
+      await this.ensure(node);
+      const token = this.tokens.get(node);
+      return token ? `Bearer ${token}` : '';
+    }
+
     invalidate(path, atLocal = false) {
       const remote = atLocal ? null : this.remoteId(path);
       const node = remote || 'local';
