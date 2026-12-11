@@ -30,6 +30,7 @@
   <script defer src="/static/grouping-mode.js?v=browser-unified-remove-1"></script>
   <script defer src="/static/agent-search.js?v=browser-unified-remove-1"></script>
   <script defer src="/static/history-archive.js?v=browser-unified-remove-1"></script>
+  <script defer src="/static/session-edit.js?v=1"></script>
   <script defer src="/static/agent-limits.js?v=browser-unified-remove-1"></script>
   <script defer src="/static/terminal-wheel.js?v=browser-unified-remove-1"></script>
   <script defer src="/static/remote-browser.js?v=browser-unified-remove-1"></script>
@@ -509,6 +510,14 @@
           <p id="tool-input-compact-directory-row" hidden>Result directory: <code id="tool-input-compact-directory"></code></p>
           <p id="tool-input-revert-backup-row" hidden>Session backup before revert: <code id="tool-input-revert-backup"></code></p>
         </div>
+      </section>
+      <section class="history-archive-section" aria-labelledby="session-edit-heading">
+        <div class="meta-compact-head"><div><h3 id="session-edit-heading">Delete session messages <span class="hint">No LLM</span></h3><p id="session-edit-availability" class="hint"></p></div><button id="load-session-messages" type="button">Choose messages…</button></div>
+        <p class="hint">Append native context edits that remove messages from future model context. The original session is backed up; tool calls and their results are deleted together. The agent remains stopped.</p>
+        <div class="form-row"><label>Delete first<input id="delete-first-count" type="number" min="1" step="1" placeholder="Y"></label><button id="delete-first-messages" type="button">Delete first</button><label>Delete last<input id="delete-last-count" type="number" min="1" step="1" placeholder="X"></label><button id="delete-last-messages" type="button">Delete last</button></div>
+        <div id="session-message-list" class="session-message-list" hidden></div>
+        <button id="delete-selected-messages" type="button" class="danger" hidden>Delete selected messages</button>
+        <p id="session-edit-error" class="meta-compact-error" hidden></p>
       </section>
       <section class="history-archive-section" aria-labelledby="history-archive-heading">
         <div class="meta-compact-head"><div><h3 id="history-archive-heading">Archive older context <span class="hint">No LLM</span></h3><p id="history-archive-availability" class="hint"></p></div><button id="archive-history" type="button">Archive older context…</button></div>

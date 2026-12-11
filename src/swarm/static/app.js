@@ -16,7 +16,7 @@ let forgettingAgent = false, metaCompactingId = null, toolInputCompactingId = nu
 const toolOutputRepairRequests = new Map();
 const terminals = new Map();
 const groupedBranches = new Set();
-let selectedAgentGroup = null, agentGroupsController = null, groupingModeController = null, historyArchiveController = null, agentLimitsController = null, modelConfigSharingController = null;
+let selectedAgentGroup = null, agentGroupsController = null, groupingModeController = null, historyArchiveController = null, sessionEditController = null, agentLimitsController = null, modelConfigSharingController = null;
 let remoteBrowserController = null, browserSettingsController = null, tabPreferences = null, agentArchivesController = null, bulkAgentArchiveController = null;
 let browserGroups = null, browserGroupingProjection = null, browserGroupingError = null, browserGroupingOperation = 0, groupingBranchBusy = false, groupingBranchOperation = 0;
 const openedAgentGroups = new Set(), agentGroupTabs = new Map();
@@ -1216,6 +1216,7 @@ function updateEditAvailability() {
     $('#tool-input-revert-backup-row').hidden = !toolJob.compacted_backup; $('#tool-input-revert-backup').textContent = toolJob.compacted_backup || '';
   }
   historyArchiveController?.update(a);
+  sessionEditController?.update(a);
   const outputReason = outputRepairUnavailableReason(a);
   $('#tool-output-repair-availability').textContent = outputReason || 'Available while this managed Pi agent is stopped.';
   $('#repair-tool-outputs').disabled = !!outputReason;
@@ -1738,6 +1739,10 @@ agentLimitsController = new SwarmAgentLimits.AgentLimitsController({
     if(projection && (!state.agent_limits || projection.revision>=state.agent_limits.revision))state.agent_limits=projection;
     await refresh();
   },
+});
+sessionEditController = new SwarmSessionEdit.SessionEditController({
+  api:localApi,currentSwarm:()=>activeSwarm,agent:()=>agentById(editId),toast,
+  onChanged:async()=>{render();await refresh();},
 });
 historyArchiveController = new SwarmHistoryArchive.HistoryArchiveController({
   api:localApi,currentSwarm:()=>activeSwarm,currentGeneration:()=>stateGeneration,agent:()=>agentById(editId),toast,

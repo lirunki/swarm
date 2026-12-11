@@ -80,6 +80,7 @@ from .relay_settings import RelayConnectRequest, RelaySettings
 from .remote_browser import BrowserError, RemoteBrowser
 from .restarts import RestartAction, RestartRequest, require_not_restarting
 from .sessions import AdoptRequest, Sessions
+from .session_edit import SessionDeleteRequest, SessionEditor
 from .starred_tabs import StarredTabsConflict, StarredTabsCorrupt, StarredTabsError
 from .store import Store
 from .stored_procedures import StoredProcedures
@@ -200,6 +201,7 @@ def create_app(
     tool_input_compactor = ToolInputCompactor(meta_compactor)
     output_repair = ToolOutputRepair(meta_compactor)
     history_archiver = HistoryArchiver(meta_compactor)
+    session_editor = SessionEditor(meta_compactor)
     agent_archives = AgentArchives(meta_compactor)
 
     def cleanup_archived_agent(agent_id: str) -> None:
@@ -287,6 +289,7 @@ def create_app(
     app.state.output_repair = output_repair
     app.state.agent_archives = agent_archives
     app.state.history_archiver = history_archiver
+    app.state.session_editor = session_editor
     app.state.remote_browser = remote_browser
     app.state.browser_registry = browser_registry
     app.state.browser_settings = browser_settings
@@ -1340,6 +1343,17 @@ def create_app(
     @app.post("/api/agents/{agent_id}/archive-history")
     async def archive_history(agent_id: UUID, request: HistoryArchiveRequest):
         result = await asyncio.to_thread(history_archiver.archive, str(agent_id), request)
+        await asyncio.to_thread(controller.refresh)
+        await broadcast()
+        return result
+
+    @app.get("/api/agents/{agent_id}/session-messages")
+    async def session_messages(agent_id: UUID):
+        return await asyncio.to_thread(session_editor.list, str(agent_id))
+
+    @app.post("/api/agents/{agent_id}/delete-session-messages")
+    async def delete_session_messages(agent_id: UUID, request: SessionDeleteRequest):
+        result = await asyncio.to_thread(session_editor.delete, str(agent_id), request)
         await asyncio.to_thread(controller.refresh)
         await broadcast()
         return result
