@@ -4,7 +4,12 @@ from urllib.error import URLError
 
 import pytest
 
-from swarm.adapters import MAILBOX_EXTENSION, THINKING_PRUNER_EXTENSION, PiAdapter
+from swarm.adapters import (
+    COMPACT_TOOL_CALLS_EXTENSION,
+    MAILBOX_EXTENSION,
+    THINKING_PRUNER_EXTENSION,
+    PiAdapter,
+)
 from swarm.agent_client import DEFAULT_TIMEOUT, AgentClient, validate_api_url
 from swarm.cli import main
 from swarm.models import Agent
@@ -53,7 +58,7 @@ def decoded_call(opener, index=0):
     return request.get_method(), request.full_url, body, timeout
 
 
-def test_pi_adapter_includes_packaged_thinking_pruner(tmp_path, monkeypatch):
+def test_pi_adapter_includes_packaged_extensions(tmp_path, monkeypatch):
     session = tmp_path / "session.jsonl"
     session.touch()
     agent = Agent(name="Pi", goal="Test", folder=str(tmp_path), session_file=str(session))
@@ -62,10 +67,12 @@ def test_pi_adapter_includes_packaged_thinking_pruner(tmp_path, monkeypatch):
     extension_args = [
         command[index + 1] for index, value in enumerate(command[:-1]) if value == "--extension"
     ]
-    assert str(THINKING_PRUNER_EXTENSION) in extension_args
-    assert extension_args[-1] == str(THINKING_PRUNER_EXTENSION)
-    assert extension_args.count(str(MAILBOX_EXTENSION)) == 1
-    assert Path(extension_args[-1]).is_file()
+    assert extension_args == [
+        str(MAILBOX_EXTENSION),
+        str(THINKING_PRUNER_EXTENSION),
+        str(COMPACT_TOOL_CALLS_EXTENSION),
+    ]
+    assert all(Path(extension).is_file() for extension in extension_args)
 
 
 def test_spawn_uses_managed_parent_and_complete_payload(tmp_path, monkeypatch, capsys):

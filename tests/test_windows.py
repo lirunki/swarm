@@ -217,6 +217,7 @@ def test_pi_adapter_maps_only_paths_not_prompt(tmp_path, monkeypatch):
     assert extension_args == [
         "native:" + str(adapters.MAILBOX_EXTENSION),
         "native:" + str(adapters.THINKING_PRUNER_EXTENSION),
+        "native:" + str(adapters.COMPACT_TOOL_CALLS_EXTENSION),
     ]
     assert argv[-2:] == ["--", prompt]
     assert "native:" + str(adapters.SKILL) in argv[argv.index("--append-system-prompt") + 1]
