@@ -167,6 +167,24 @@ def same_origin(headers) -> bool:
     return parsed.scheme in {"http", "https"} and parsed.netloc == headers.get("host")
 
 
+def update_checkout() -> dict[str, str]:
+    """Fast-forward the checkout that supplies the running Swarm package."""
+    root = Path(__file__).resolve().parents[2]
+    status = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=no"], cwd=root, text=True, capture_output=True, timeout=30
+    )
+    if status.returncode != 0:
+        raise RuntimeError(status.stderr.strip() or "Could not inspect the Swarm checkout")
+    if status.stdout.strip():
+        raise RuntimeError("Swarm checkout has uncommitted changes; update refused")
+    pull = subprocess.run(
+        ["git", "pull", "--ff-only"], cwd=root, text=True, capture_output=True, timeout=120
+    )
+    if pull.returncode != 0:
+        raise RuntimeError(pull.stderr.strip() or pull.stdout.strip() or "git pull --ff-only failed")
+    return {"updated": True, "output": (pull.stdout.strip() or "Already up to date.")[-4000:]}
+
+
 def restart_process() -> None:
     """Replace this controller process after its HTTP response has been sent."""
     time.sleep(0.35)
@@ -981,6 +999,12 @@ def create_app(
         result = await asyncio.to_thread(controller.restarts.action, job_id, request, action)
         await broadcast()
         return result
+
+    @app.post("/api/controller/update", status_code=202)
+    async def update_controller(background_tasks: BackgroundTasks):
+        result = await asyncio.to_thread(update_checkout)
+        background_tasks.add_task(restart_action)
+        return {**result, "restarting": True}
 
     @app.post("/api/controller/restart", status_code=202)
     async def restart_controller(background_tasks: BackgroundTasks):

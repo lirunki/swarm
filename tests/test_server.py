@@ -2,6 +2,7 @@ import json
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import time
 from uuid import uuid4
@@ -166,6 +167,38 @@ def test_restart_process_reexecutes_the_current_console_script(monkeypatch):
             ["/venv/bin/python", "/venv/bin/swarm", "serve", "--port", "9000"],
         ),
     ]
+
+
+def test_update_checkout_requires_clean_tree_and_fast_forwards(monkeypatch, tmp_path):
+    import swarm.server as module
+
+    calls = []
+    monkeypatch.setattr(module, "__file__", str(tmp_path / "src" / "swarm" / "server.py"))
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs["cwd"]))
+        output = "" if command[1] == "status" else "Already up to date.\n"
+        return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+    assert module.update_checkout() == {"updated": True, "output": "Already up to date."}
+    assert [call[0] for call in calls] == [
+        ["git", "status", "--porcelain", "--untracked-files=no"],
+        ["git", "pull", "--ff-only"],
+    ]
+
+
+def test_controller_update_pulls_before_scheduling_restart(monkeypatch, tmp_path):
+    import swarm.server as module
+
+    calls = []
+    monkeypatch.setattr(module, "update_checkout", lambda: calls.append("pull") or {"updated": True, "output": "ok"})
+    app = make_app(tmp_path, restart_action=lambda: calls.append("restart"))
+    with TestClient(app) as client:
+        response = client.post("/api/controller/update")
+        assert response.status_code == 202
+        assert response.json() == {"updated": True, "output": "ok", "restarting": True}
+        assert calls == ["pull", "restart"]
 
 
 def test_controller_restart_is_scheduled_after_accepted_request(tmp_path):

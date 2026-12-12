@@ -147,7 +147,7 @@
       <h3 id="notification-broadcast-title">Broadcast to agents</h3>
       <label for="notification-broadcast-text">Message</label>
       <textarea id="notification-broadcast-text" rows="3" maxlength="32000" placeholder="Type a message, then choose the agents and Swarms to receive it."></textarea>
-      <div class="notification-broadcast-actions"><p class="hint">Durable inbox messages only. This never wakes agents.</p><button id="notification-broadcast-open" type="button" class="small primary">Select &amp; broadcast</button></div>
+      <div class="notification-broadcast-actions"><p class="hint">Durable inbox messages only. This never wakes agents.</p><div><button id="update-backends" type="button" class="small">Update backends</button> <button id="notification-broadcast-open" type="button" class="small primary">Select &amp; broadcast</button></div></div>
       <p id="notification-broadcast-status" class="hint" role="status" aria-live="polite"></p>
     </section>
     <div class="notifications-toolbar"><p id="notifications-summary" class="hint" aria-live="polite">0 unread notifications.</p><div class="notifications-toolbar-actions"><button id="system-notifications" class="small" type="button" aria-pressed="false">Enable OS alerts</button><button id="clear-notifications" class="small danger" type="button" disabled>Clear all</button><button id="refresh-notifications" class="small" type="button">↻ Refresh</button></div></div>

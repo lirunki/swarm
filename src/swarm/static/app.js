@@ -340,6 +340,32 @@ async function restartController() {
   }
 }
 $('#restart-controller').addEventListener('click', restartController);
+async function updateBackends() {
+  const button = $('#update-backends');
+  const targets = onlineSwarmBackends().filter(item => item.online && (item.id === 'local' || federationNodes.get(item.id)?.capabilities?.remote_restart));
+  const excluded = onlineSwarmBackends().filter(item => item.online && !targets.some(target => target.id === item.id));
+  if (!targets.length) { toast('No online backends permit remote update and restart.', true); return; }
+  const names = targets.map(item => item.name).join(', ');
+  if (!confirm(`Run git pull --ff-only and restart ${targets.length} backend${targets.length === 1 ? '' : 's'}?\n\n${names}\n\nDirty checkouts and failed pulls will not restart.`)) return;
+  button.disabled = true; button.setAttribute('aria-busy', 'true'); button.textContent = 'Updating…';
+  const results = [];
+  for (const target of targets) {
+    const path = target.id === 'local' ? '/api/controller/update' : `/api/federation/${encodeURIComponent(target.id)}/proxy/api/controller/update`;
+    try { await localApi(path, 'POST'); results.push({name: target.name, ok: true}); }
+    catch (error) { results.push({name: target.name, ok: false, error: error.message}); }
+  }
+  button.disabled = false; button.setAttribute('aria-busy', 'false'); button.textContent = 'Update backends';
+  const succeeded = results.filter(item => item.ok), failed = results.filter(item => !item.ok);
+  if (succeeded.length) toast(`Updating and restarting: ${succeeded.map(item => item.name).join(', ')}`);
+  if (failed.length || excluded.length) {
+    const messages = [
+      ...failed.map(item => `${item.name}: ${item.error}`),
+      ...excluded.map(item => `${item.name}: remote restart/update is disabled`),
+    ];
+    toast(`Some backends were not updated. ${messages.join('; ')}`, true);
+  }
+}
+$('#update-backends')?.addEventListener('click', updateBackends);
 const provisioningAgent = a => a?.spawn_state === 'provisioning';
 const incompleteSetup = a => ['provisioning', 'failed', 'cancelled'].includes(a?.spawn_state);
 const restartInProgress = a => a && Object.prototype.hasOwnProperty.call(a,'restart_job_id')

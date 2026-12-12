@@ -719,7 +719,7 @@ class FederationClient:
                     "_body": b'{"detail":"authentication required"}',
                 }
             elif (
-                path == "/api/controller/restart"
+                path in {"/api/controller/restart", "/api/controller/update"}
                 or (
                     path.startswith("/api/fleet/restarts")
                     and method in {"POST", "PUT", "PATCH", "DELETE"}
@@ -732,7 +732,7 @@ class FederationClient:
                     "_body": json.dumps(
                         {
                             "detail": "remote controller restart is disabled"
-                            if path == "/api/controller/restart"
+                            if path in {"/api/controller/restart", "/api/controller/update"}
                             else "remote fleet restart is disabled; enable --allow-remote-restart"
                         }
                     ).encode(),
