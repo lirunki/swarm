@@ -155,10 +155,18 @@ test("keeps one sequence across assistant messages and resets after a user messa
 
   handlers.get("message_start")({ message: { role: "user" } });
   start(handlers, "three", "bash");
-  assert.deepEqual(renderers.renderCall({}, theme, { toolCallId: "one", invalidate() {} }).render(80), []);
+  assert.equal(
+    renderers.renderCall({}, theme, { toolCallId: "one", invalidate() {} }).render(80)[0],
+    "<toolErrorBg> edit </toolErrorBg> <toolPendingBg> write </toolPendingBg>",
+  );
   assert.equal(
     renderers.renderCall({}, theme, { toolCallId: "three", invalidate() {} }).render(80)[0],
     "<toolPendingBg> bash </toolPendingBg>",
+  );
+  end(handlers, "three", "bash");
+  assert.equal(
+    renderers.renderCall({}, theme, { toolCallId: "one", invalidate() {} }).render(80)[0],
+    "<toolErrorBg> edit </toolErrorBg> <toolPendingBg> write </toolPendingBg>",
   );
 });
 

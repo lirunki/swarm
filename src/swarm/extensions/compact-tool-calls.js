@@ -127,12 +127,13 @@ class CompactToolCallsComponent {
 }
 
 function extension(pi) {
-  const state = {
+  let state = {
     enabled: true,
     calls: [],
     selectedIndex: -1,
     firstToolCallId: undefined,
   };
+  const batchesByFirstToolCallId = new Map();
   let nextToolStartsBatch = true;
   let firstRowInvalidate;
   let redrawScheduled = false;
@@ -144,9 +145,10 @@ function extension(pi) {
     return {
       renderShell: "self",
       renderCall: (_args, theme, context) => {
-        if (context.toolCallId !== state.firstToolCallId) return new HiddenToolComponent();
-        firstRowInvalidate = () => context.invalidate();
-        return new CompactToolCallsComponent(state, firstRowInvalidate, theme);
+        const batch = batchesByFirstToolCallId.get(context.toolCallId);
+        if (!batch) return new HiddenToolComponent();
+        if (batch === state) firstRowInvalidate = () => context.invalidate();
+        return new CompactToolCallsComponent(batch, () => context.invalidate(), theme);
       },
       renderResult: () => new HiddenToolComponent(),
     };
@@ -162,9 +164,12 @@ function extension(pi) {
   }
 
   function resetBatch() {
-    state.calls = [];
-    state.selectedIndex = -1;
-    state.firstToolCallId = undefined;
+    state = {
+      enabled: state.enabled,
+      calls: [],
+      selectedIndex: -1,
+      firstToolCallId: undefined,
+    };
     firstRowInvalidate = undefined;
     nextToolStartsBatch = false;
   }
@@ -206,7 +211,10 @@ function extension(pi) {
   pi.on("tool_execution_start", event => {
     if (!state.enabled) return;
     if (nextToolStartsBatch) resetBatch();
-    if (!state.firstToolCallId) state.firstToolCallId = event.toolCallId;
+    if (!state.firstToolCallId) {
+      state.firstToolCallId = event.toolCallId;
+      batchesByFirstToolCallId.set(event.toolCallId, state);
+    }
     state.calls.push({
       kind: "tool",
       toolCallId: event.toolCallId,
@@ -251,6 +259,7 @@ function extension(pi) {
       }
       state.enabled = action === "toggle" ? !state.enabled : action === "on";
       resetBatch();
+      batchesByFirstToolCallId.clear();
       ctx.ui.notify(
         `Compact tools ${state.enabled ? "enabled" : "disabled"}. New tool calls will use the ${state.enabled ? "compact" : "normal"} renderer.`,
         "info",
