@@ -9,16 +9,11 @@ Module._load = function load(request, parent, isMain) {
   if (request === "@earendil-works/pi-tui") {
     return {
       visibleWidth: text => String(text).replace(/\x1b\[[0-9;]*m/g, "").length,
-      truncateToWidth(text, width) {
-        return String(text).slice(0, Math.max(0, width));
-      },
+      truncateToWidth: (text, width) => String(text).slice(0, Math.max(0, width)),
       wrapTextWithAnsi(text, width) {
         const lines = [];
         for (const source of String(text).split("\n")) {
-          if (!source) {
-            lines.push("");
-            continue;
-          }
+          if (!source) { lines.push(""); continue; }
           for (let offset = 0; offset < source.length; offset += Math.max(1, width)) {
             lines.push(source.slice(offset, offset + Math.max(1, width)));
           }
@@ -29,142 +24,127 @@ Module._load = function load(request, parent, isMain) {
   }
   return originalLoad(request, parent, isMain);
 };
-
 const extension = require("../src/swarm/extensions/compact-tool-calls.js");
 Module._load = originalLoad;
 
 function harness() {
   const handlers = new Map();
-  const widgets = [];
   const commands = new Map();
   const toolRenderers = [];
+  const notifications = [];
   const pi = {
-    on(name, handler) {
-      handlers.set(name, handler);
-    },
-    registerCommand(name, command) {
-      commands.set(name, command);
-    },
-    registerToolRenderer(renderer) {
-      toolRenderers.push(renderer);
-    },
+    on(name, handler) { handlers.set(name, handler); },
+    registerCommand(name, command) { commands.set(name, command); },
+    registerToolRenderer(renderer) { toolRenderers.push(renderer); },
   };
-  const ctx = {
-    mode: "tui",
-    ui: {
-      setWidget(...args) {
-        widgets.push(args);
-      },
-      async select() {
-        return undefined;
-      },
-      notify() {},
-    },
-  };
+  const ctx = { ui: { notify(...args) { notifications.push(args); }, async select() {} } };
   extension(pi);
-  return { commands, handlers, toolRenderers, widgets, ctx };
+  return { handlers, commands, toolRenderers, notifications, ctx };
 }
 
 const theme = {
-  bg(name, text) {
-    return `<${name}>${text}</${name}>`;
-  },
-  fg(_name, text) {
-    return text;
-  },
+  bg(name, text) { return `<${name}>${text}</${name}>`; },
+  fg(_name, text) { return text; },
 };
 
-test("replaces normal tool rows with hidden renderers", () => {
-  const { toolRenderers } = harness();
-  assert.equal(toolRenderers.length, 1);
-
-  let nextCalled = false;
-  const renderers = toolRenderers[0]("read", () => {
-    nextCalled = true;
-    return { renderShell: "default" };
+function start(h, id, name, args = {}) {
+  h.get("tool_execution_start")({ toolCallId: id, toolName: name, args });
+}
+function end(h, id, name, isError = false) {
+  h.get("tool_execution_end")({
+    toolCallId: id,
+    toolName: name,
+    result: { content: [{ type: "text", text: `${name} output` }] },
+    isError,
   });
-  assert.equal(nextCalled, false);
-  assert.equal(renderers.renderShell, "self");
-  assert.deepEqual(renderers.renderCall({}).render(80), []);
-  assert.deepEqual(renderers.renderResult({}).render(80), []);
+}
+
+test("uses one row-local compact component without cross-row invalidation", () => {
+  const { handlers, toolRenderers } = harness();
+  start(handlers, "one", "read", { path: "a.txt" });
+  start(handlers, "two", "bash", { command: "sleep 5" });
+  end(handlers, "one", "read");
+
+  let nextCalled = 0;
+  const renderers = toolRenderers[0]("read", () => { nextCalled += 1; return {}; });
+  let firstInvalidations = 0;
+  let secondInvalidations = 0;
+  const first = renderers.renderCall({}, theme, {
+    toolCallId: "one",
+    invalidate() { firstInvalidations += 1; },
+  });
+  const second = renderers.renderCall({}, theme, {
+    toolCallId: "two",
+    invalidate() { secondInvalidations += 1; },
+  });
+
+  assert.equal(nextCalled, 0);
+  assert.equal(first.render(80)[0], "<toolSuccessBg> read </toolSuccessBg> <toolPendingBg> bash </toolPendingBg>");
+  assert.deepEqual(second.render(80), []);
+  assert.equal(firstInvalidations, 0);
+  assert.equal(secondInvalidations, 0);
+
+  first.handleMouse({ type: "click", button: "left", x: 2, y: 0 });
+  assert.equal(firstInvalidations, 1);
+  assert.equal(secondInvalidations, 0);
+  const expanded = first.render(80).slice(1).join("\n");
+  assert.match(expanded, /read output/);
+  assert.doesNotMatch(expanded, /a\.txt/);
 });
 
-test("renders adjacent color-only boxes and expands details on click", () => {
-  const { handlers, widgets, ctx } = harness();
-  handlers.get("session_start")({}, ctx);
-  handlers.get("tool_execution_start")(
-    { toolCallId: "one", toolName: "read", args: { path: "a.txt" } },
-    ctx,
-  );
-  handlers.get("tool_execution_start")(
-    { toolCallId: "two", toolName: "bash", args: { command: "pwd" } },
-    ctx,
-  );
-  handlers.get("tool_execution_end")(
-    {
-      toolCallId: "one",
-      toolName: "read",
-      result: { content: [{ type: "text", text: "file body" }] },
-      isError: false,
-    },
-    ctx,
-  );
+test("keeps completed sequence before the answer and resets at next tool batch", () => {
+  const { handlers, toolRenderers } = harness();
+  start(handlers, "one", "edit");
+  end(handlers, "one", "edit", true);
+  const renderers = toolRenderers[0]("edit", () => ({}));
+  const oldRow = renderers.renderCall({}, theme, { toolCallId: "one", invalidate() {} });
+  assert.equal(oldRow.render(80)[0], "<toolErrorBg> edit </toolErrorBg>");
 
-  assert.equal(widgets.length, 1);
-  assert.equal(widgets[0][0], "swarm.compact-tool-calls");
-  assert.deepEqual(widgets[0][2], { placement: "aboveEditor" });
+  handlers.get("message_start")({ message: { role: "assistant" } });
+  assert.equal(oldRow.render(80)[0], "<toolErrorBg> edit </toolErrorBg>");
 
-  let renders = 0;
-  const component = widgets[0][1]({ requestRender() { renders += 1; } }, theme);
-  const collapsed = component.render(80);
+  start(handlers, "two", "write");
+  assert.deepEqual(renderers.renderCall({}, theme, { toolCallId: "one", invalidate() {} }).render(80), []);
   assert.equal(
-    collapsed[0],
-    "<toolSuccessBg> read </toolSuccessBg> <toolPendingBg> bash </toolPendingBg>",
+    renderers.renderCall({}, theme, { toolCallId: "two", invalidate() {} }).render(80)[0],
+    "<toolPendingBg> write </toolPendingBg>",
   );
-  assert.doesNotMatch(collapsed[0], /[✓✗…●•]/u);
-  assert.equal(collapsed.length, 1);
-
-  assert.deepEqual(
-    component.handleMouse({ type: "click", button: "left", x: 2, y: 0 }),
-    { handled: true, render: true },
-  );
-  assert.equal(renders, 1);
-  const expanded = component.render(80);
-  assert.match(expanded.slice(1).join("\n"), /"path": "a\.txt"/);
-  assert.match(expanded.slice(1).join("\n"), /file body/);
-
-  component.handleMouse({ type: "click", button: "left", x: 2, y: 0 });
-  assert.equal(component.render(80).length, 1);
 });
 
-test("uses error color and starts a fresh batch for a new assistant turn", () => {
-  const { handlers, widgets, ctx } = harness();
-  handlers.get("session_start")({}, ctx);
-  handlers.get("tool_execution_start")(
-    { toolCallId: "one", toolName: "edit", args: {} },
-    ctx,
-  );
-  handlers.get("tool_execution_end")(
-    { toolCallId: "one", toolName: "edit", result: { content: [] }, isError: true },
-    ctx,
-  );
-  const component = widgets[0][1]({ requestRender() {} }, theme);
-  assert.equal(component.render(80)[0], "<toolErrorBg> edit </toolErrorBg>");
+test("slash command disables compact rendering and delegates new rows", async () => {
+  const { commands, toolRenderers, notifications, ctx } = harness();
+  const fallback = { renderShell: "default" };
+  const next = () => fallback;
+  assert.notEqual(toolRenderers[0]("read", next), fallback);
 
-  handlers.get("message_start")({ message: { role: "assistant" } }, ctx);
-  handlers.get("tool_execution_start")(
-    { toolCallId: "two", toolName: "write", args: {} },
-    ctx,
-  );
-  assert.equal(component.render(80)[0], "<toolPendingBg> write </toolPendingBg>");
+  await commands.get("compact-tools").handler("off", ctx);
+  assert.equal(toolRenderers[0]("read", next), fallback);
+  assert.match(notifications.at(-1)[0], /disabled/);
+
+  await commands.get("compact-tools").handler("status", ctx);
+  assert.match(notifications.at(-1)[0], /disabled/);
+
+  await commands.get("compact-tools").handler("on", ctx);
+  assert.notEqual(toolRenderers[0]("read", next), fallback);
+  assert.match(notifications.at(-1)[0], /enabled/);
 });
 
-test("detail serialization is bounded and handles circular arguments", () => {
-  const circular = { value: "short" };
-  circular.self = circular;
-  assert.match(extension.detailText({ args: circular, status: "running" }), /\[circular\]/);
+test("details show execution output rather than tool arguments", () => {
+  assert.equal(
+    extension.detailText({
+      args: { command: "secret specification" },
+      result: { content: [{ type: "text", text: "execution output" }] },
+      status: "success",
+    }),
+    "execution output",
+  );
+  assert.equal(extension.detailText({ status: "running" }), "Tool is still running…");
+  assert.equal(extension.detailText({ status: "success" }), "No execution output.");
 
-  const text = extension.detailText({ args: { value: "x".repeat(13000) }, status: "running" });
+  const text = extension.detailText({
+    result: { content: [{ type: "text", text: "x".repeat(13000) }] },
+    status: "success",
+  });
   assert.match(text, /… truncated$/u);
   assert.ok(text.length < 12100);
 });
