@@ -43,6 +43,12 @@ function resultText(result) {
 }
 
 function detailText(call) {
+  if (call.kind === "thinking") {
+    const thinking = String(call.thinking || "").trim();
+    const text = thinking || (call.status === "running" ? "Thinking…" : "No thinking text was available.");
+    if (text.length <= MAX_DETAIL_CHARS) return text;
+    return `${text.slice(0, MAX_DETAIL_CHARS)}\n… truncated`;
+  }
   const output = resultText(call.result || call.partialResult).trim();
   const text = output || (call.status === "running" ? "Tool is still running…" : "No execution output.");
   if (text.length <= MAX_DETAIL_CHARS) return text;
@@ -50,6 +56,7 @@ function detailText(call) {
 }
 
 function statusBackground(call) {
+  if (call.kind === "thinking") return "customMessageBg";
   if (call.status === "running") return "toolPendingBg";
   return call.status === "error" ? "toolErrorBg" : "toolSuccessBg";
 }
@@ -69,39 +76,49 @@ class CompactToolCallsComponent {
     this.hitboxes = [];
     if (!this.state.enabled || !calls.length || width < 3) return [];
 
+    const lines = [];
     let line = "";
     let used = 0;
+    let row = 0;
     for (let index = 0; index < calls.length; index += 1) {
       const call = calls[index];
-      const gap = used ? 1 : 0;
-      const remaining = width - used - gap;
-      if (remaining < 3) break;
-      const label = truncateToWidth(String(call.toolName || "tool"), Math.max(1, remaining - 2), "");
-      const plain = ` ${label} `;
-      const boxWidth = visibleWidth(plain);
-      if (boxWidth > remaining) break;
-      if (gap) {
+      const fullLabel = String(call.kind === "thinking" ? "thinking" : call.toolName || "tool");
+      let label = truncateToWidth(fullLabel, Math.max(1, width - 2), "");
+      let plain = ` ${label} `;
+      let boxWidth = visibleWidth(plain);
+      if (used && used + 1 + boxWidth > width) {
+        lines.push(line);
+        line = "";
+        used = 0;
+        row += 1;
+      }
+      const remaining = width - used - (used ? 1 : 0);
+      if (boxWidth > remaining) {
+        label = truncateToWidth(fullLabel, Math.max(1, remaining - 2), "");
+        plain = ` ${label} `;
+        boxWidth = visibleWidth(plain);
+      }
+      if (used) {
         line += " ";
         used += 1;
       }
       const start = used;
       line += this.theme.bg(statusBackground(call), plain);
       used += boxWidth;
-      this.hitboxes.push({ start, end: used, index });
+      this.hitboxes.push({ start, end: used, row, index });
     }
+    if (line) lines.push(line);
 
     const selected = calls[this.state.selectedIndex];
-    if (!selected) return [line];
+    if (!selected) return lines;
     const detail = detailText(selected);
-    if (!detail) return [line];
-    return [line, ...wrapTextWithAnsi(this.theme.fg("muted", detail), width)];
+    if (!detail) return lines;
+    return [...lines, ...wrapTextWithAnsi(this.theme.fg("muted", detail), width)];
   }
 
   handleMouse(event) {
-    if (!this.state.enabled || event.type !== "click" || event.button !== "left" || event.y !== 0) {
-      return undefined;
-    }
-    const hit = this.hitboxes.find(box => event.x >= box.start && event.x < box.end);
+    if (!this.state.enabled || event.type !== "click" || event.button !== "left") return undefined;
+    const hit = this.hitboxes.find(box => event.y === box.row && event.x >= box.start && event.x < box.end);
     if (!hit) return undefined;
     this.state.selectedIndex = this.state.selectedIndex === hit.index ? -1 : hit.index;
     this.requestRender();
@@ -116,7 +133,7 @@ function extension(pi) {
     selectedIndex: -1,
     firstToolCallId: undefined,
   };
-  let nextToolStartsBatch = false;
+  let nextToolStartsBatch = true;
   let firstRowInvalidate;
   let redrawScheduled = false;
 
@@ -144,21 +161,54 @@ function extension(pi) {
     });
   }
 
+  function resetBatch() {
+    state.calls = [];
+    state.selectedIndex = -1;
+    state.firstToolCallId = undefined;
+    firstRowInvalidate = undefined;
+    nextToolStartsBatch = false;
+  }
+
+  function ensureThinking() {
+    let thinking = state.calls.find(item => item.kind === "thinking");
+    if (!thinking) {
+      thinking = { kind: "thinking", status: "running", thinking: "" };
+      state.calls.unshift(thinking);
+    }
+    return thinking;
+  }
+
   pi.on("message_start", event => {
-    if (event && event.message && event.message.role === "assistant") nextToolStartsBatch = true;
+    // Assistant messages may be emitted between concurrent/sequential tool calls.
+    // Only a new user message is a reliable boundary for a new visible batch.
+    if (event && event.message && event.message.role === "user") nextToolStartsBatch = true;
+  });
+
+  pi.on("message_update", event => {
+    if (!state.enabled || !event || !event.assistantMessageEvent) return;
+    const update = event.assistantMessageEvent;
+    if (!String(update.type || "").startsWith("thinking_")) return;
+    if (nextToolStartsBatch) resetBatch();
+    const thinking = ensureThinking();
+    if (update.type === "thinking_start") {
+      const block = update.partial && update.partial.content && update.partial.content[update.contentIndex];
+      if (block && block.type === "thinking" && typeof block.thinking === "string") thinking.thinking = block.thinking;
+      thinking.status = "running";
+    } else if (update.type === "thinking_delta") {
+      thinking.thinking += String(update.delta || "");
+    } else if (update.type === "thinking_end") {
+      thinking.thinking = String(update.content || thinking.thinking || "");
+      thinking.status = "success";
+    }
+    redrawFirstRow();
   });
 
   pi.on("tool_execution_start", event => {
     if (!state.enabled) return;
-    if (nextToolStartsBatch) {
-      state.calls = [];
-      state.selectedIndex = -1;
-      state.firstToolCallId = undefined;
-      firstRowInvalidate = undefined;
-      nextToolStartsBatch = false;
-    }
+    if (nextToolStartsBatch) resetBatch();
     if (!state.firstToolCallId) state.firstToolCallId = event.toolCallId;
     state.calls.push({
+      kind: "tool",
       toolCallId: event.toolCallId,
       toolName: event.toolName,
       args: event.args,
@@ -200,11 +250,7 @@ function extension(pi) {
         return;
       }
       state.enabled = action === "toggle" ? !state.enabled : action === "on";
-      state.calls = [];
-      state.selectedIndex = -1;
-      state.firstToolCallId = undefined;
-      firstRowInvalidate = undefined;
-      nextToolStartsBatch = false;
+      resetBatch();
       ctx.ui.notify(
         `Compact tools ${state.enabled ? "enabled" : "disabled"}. New tool calls will use the ${state.enabled ? "compact" : "normal"} renderer.`,
         "info",

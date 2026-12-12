@@ -59,6 +59,51 @@ function end(h, id, name, isError = false) {
   });
 }
 
+test("shows thinking in a distinct clickable square before tools", () => {
+  const { handlers, toolRenderers } = harness();
+  handlers.get("message_start")({ message: { role: "user" } });
+  handlers.get("message_update")({
+    assistantMessageEvent: { type: "thinking_start", contentIndex: 0, partial: { content: [{ type: "thinking", thinking: "" }] } },
+  });
+  handlers.get("message_update")({
+    assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "Consider options.", partial: {} },
+  });
+  handlers.get("message_update")({
+    assistantMessageEvent: { type: "thinking_end", contentIndex: 0, content: "Consider options carefully.", partial: {} },
+  });
+  start(handlers, "one", "read");
+
+  const renderers = toolRenderers[0]("read", () => ({}));
+  let invalidations = 0;
+  const row = renderers.renderCall({}, theme, { toolCallId: "one", invalidate() { invalidations += 1; } });
+  assert.equal(
+    row.render(80)[0],
+    "<customMessageBg> thinking </customMessageBg> <toolPendingBg> read </toolPendingBg>",
+  );
+  row.handleMouse({ type: "click", button: "left", x: 2, y: 0 });
+  assert.equal(invalidations, 1);
+  assert.match(row.render(80).slice(1).join("\n"), /Consider options carefully\./);
+});
+
+test("wraps whole squares and supports clicking later rows", () => {
+  const { handlers, toolRenderers } = harness();
+  start(handlers, "one", "read");
+  start(handlers, "two", "bash");
+  start(handlers, "three", "write");
+  end(handlers, "three", "write");
+
+  const renderers = toolRenderers[0]("read", () => ({}));
+  let invalidations = 0;
+  const row = renderers.renderCall({}, theme, { toolCallId: "one", invalidate() { invalidations += 1; } });
+  assert.deepEqual(row.render(13), [
+    "<toolPendingBg> read </toolPendingBg> <toolPendingBg> bash </toolPendingBg>",
+    "<toolSuccessBg> write </toolSuccessBg>",
+  ]);
+  row.handleMouse({ type: "click", button: "left", x: 2, y: 1 });
+  assert.equal(invalidations, 1);
+  assert.match(row.render(13).slice(2).join("\n"), /write output/);
+});
+
 test("uses one row-local compact component without cross-row invalidation", () => {
   const { handlers, toolRenderers } = harness();
   start(handlers, "one", "read", { path: "a.txt" });
@@ -92,7 +137,7 @@ test("uses one row-local compact component without cross-row invalidation", () =
   assert.doesNotMatch(expanded, /a\.txt/);
 });
 
-test("keeps completed sequence before the answer and resets at next tool batch", () => {
+test("keeps one sequence across assistant messages and resets after a user message", () => {
   const { handlers, toolRenderers } = harness();
   start(handlers, "one", "edit");
   end(handlers, "one", "edit", true);
@@ -101,13 +146,19 @@ test("keeps completed sequence before the answer and resets at next tool batch",
   assert.equal(oldRow.render(80)[0], "<toolErrorBg> edit </toolErrorBg>");
 
   handlers.get("message_start")({ message: { role: "assistant" } });
-  assert.equal(oldRow.render(80)[0], "<toolErrorBg> edit </toolErrorBg>");
-
   start(handlers, "two", "write");
+  assert.equal(
+    renderers.renderCall({}, theme, { toolCallId: "one", invalidate() {} }).render(80)[0],
+    "<toolErrorBg> edit </toolErrorBg> <toolPendingBg> write </toolPendingBg>",
+  );
+  assert.deepEqual(renderers.renderCall({}, theme, { toolCallId: "two", invalidate() {} }).render(80), []);
+
+  handlers.get("message_start")({ message: { role: "user" } });
+  start(handlers, "three", "bash");
   assert.deepEqual(renderers.renderCall({}, theme, { toolCallId: "one", invalidate() {} }).render(80), []);
   assert.equal(
-    renderers.renderCall({}, theme, { toolCallId: "two", invalidate() {} }).render(80)[0],
-    "<toolPendingBg> write </toolPendingBg>",
+    renderers.renderCall({}, theme, { toolCallId: "three", invalidate() {} }).render(80)[0],
+    "<toolPendingBg> bash </toolPendingBg>",
   );
 });
 
@@ -129,7 +180,14 @@ test("slash command disables compact rendering and delegates new rows", async ()
   assert.match(notifications.at(-1)[0], /enabled/);
 });
 
-test("details show execution output rather than tool arguments", () => {
+test("details show thinking text or execution output rather than tool arguments", () => {
+  assert.equal(
+    extension.detailText({ kind: "thinking", thinking: "private reasoning", status: "success" }),
+    "private reasoning",
+  );
+  assert.equal(extension.detailText({ kind: "thinking", status: "running" }), "Thinking…");
+  assert.equal(extension.statusBackground({ kind: "thinking", status: "running" }), "customMessageBg");
+  assert.equal(extension.statusBackground({ kind: "thinking", status: "success" }), "customMessageBg");
   assert.equal(
     extension.detailText({
       args: { command: "secret specification" },
