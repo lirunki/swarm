@@ -16,7 +16,7 @@ from .history_archive import (
     _source_identity,
     commit_replacement,
 )
-from .meta_compact import MetaCompactor, digest, read_source
+from .meta_compact import MAX_SOURCE_BYTES, MetaCompactor, digest, read_source
 from .models import now
 from .store import atomic_write
 
@@ -54,8 +54,42 @@ def _summary(content, maximum=180):
     return " ".join(text.split())[:maximum]
 
 
+def _session_records(data: bytes, *, allow_abandoned_malformed: bool = True) -> list[dict]:
+    """Parse a session while retaining malformed bytes on abandoned branches.
+
+    Pi chooses the active branch from the final record. A truncated record can remain
+    in the middle of a session after Pi resumes from its parent and writes a newer,
+    valid branch. Such a record is not model-visible, but whole-file JSON parsing
+    would otherwise prevent append-only context edits. Never tolerate a malformed
+    final record: without a later valid record there is no proof it was abandoned.
+    """
+    if not allow_abandoned_malformed:
+        return _parse_records(data)
+    if len(data) > MAX_SOURCE_BYTES:
+        raise ValueError("session exceeds the 128 MiB history-archive limit")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError("invalid Pi JSONL session") from exc
+    records: list[dict] = []
+    malformed: list[int] = []
+    nonempty = [line for line in text.split("\n") if line.strip()]
+    for index, line in enumerate(nonempty):
+        try:
+            record = json.loads(line)
+        except (ValueError, TypeError):
+            malformed.append(index)
+            continue
+        if not isinstance(record, dict):
+            raise ValueError("invalid Pi JSONL session")
+        records.append(record)
+    if malformed and (not records or malformed[-1] == len(nonempty) - 1):
+        raise ValueError("invalid Pi JSONL session")
+    return records
+
+
 def visible_messages(data: bytes) -> list[dict]:
-    _, _, _, _, contributions = _project(_parse_records(data))
+    _, _, _, _, contributions = _project(_session_records(data))
     result = []
     for item in contributions:
         entry = item["entry"]
@@ -71,7 +105,7 @@ def visible_messages(data: bytes) -> list[dict]:
 
 
 def _tool_groups(data: bytes) -> list[set[str]]:
-    _, _, _, _, contributions = _project(_parse_records(data))
+    _, _, _, _, contributions = _project(_session_records(data))
     groups: list[set[str]] = []
     pending: dict[str, set[str]] = {}
     for item in contributions:
@@ -107,7 +141,7 @@ class SessionEditor:
             agent = self.store.get(agent_id)
             path = self.guard.eligible(agent)
             data = read_source(path)
-            records = _parse_records(data)
+            records = _session_records(data)
             session_id = str(records[0].get("id", ""))
             if agent.session_id and agent.session_id != session_id:
                 raise ValueError("session ID does not match the agent record")
@@ -123,7 +157,7 @@ class SessionEditor:
             path = self.guard.eligible(agent)
             identity = _source_identity(path)
             data = read_source(path)
-            records = _parse_records(data)
+            records = _session_records(data)
             session_id = str(records[0].get("id", ""))
             if agent.session_id and agent.session_id != session_id:
                 raise ValueError("session ID does not match the agent record")
@@ -176,7 +210,7 @@ class SessionEditor:
                 data + separator + b"\n".join(_json_bytes(entry) for entry in appended) + b"\n"
             )
             # Validate the resulting Pi projection, including tool call/result integrity.
-            _project(_parse_records(replacement))
+            _project(_session_records(replacement))
 
             backup_dir = path.parent / "session-edit-backups" / session_id
             backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)

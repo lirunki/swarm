@@ -97,3 +97,54 @@ def test_delete_first_validates_count(tmp_path):
     editor, agent, _ = make_editor(tmp_path)
     with pytest.raises(ValueError, match="exceeds"):
         editor.delete(str(agent.id), SessionDeleteRequest(mode="first", count=99))
+
+
+def test_list_and_delete_preserve_malformed_abandoned_branch(tmp_path):
+    editor, agent, path = make_editor(tmp_path)
+    records = path.read_text().splitlines()
+    active = json.loads(records[-1])
+    abandoned = (
+        '{"type":"message","id":"broken","parentId":"'
+        + active["parentId"]
+        + '","message":{"role":"toolResult","content":"truncated'
+    )
+    path.write_text("\n".join(records[:-1] + [abandoned, records[-1]]) + "\n")
+    original = path.read_bytes()
+
+    messages = editor.list(str(agent.id))["messages"]
+    assert messages[-1]["summary"] == "last answer"
+    report = editor.delete(str(agent.id), SessionDeleteRequest(mode="last", count=1))
+
+    assert report["deleted_count"] == 1
+    assert Path(report["backup"]).read_bytes() == original
+    assert path.read_bytes().startswith(original)
+    assert abandoned.encode() in path.read_bytes()
+
+
+def test_list_rejects_malformed_final_record(tmp_path):
+    editor, agent, path = make_editor(tmp_path)
+    path.write_bytes(path.read_bytes() + b'{"type":"message","id":"broken"')
+
+    with pytest.raises(ValueError, match="invalid Pi JSONL session"):
+        editor.list(str(agent.id))
+
+
+def test_list_rejects_later_record_that_depends_on_malformed_parent(tmp_path):
+    editor, agent, path = make_editor(tmp_path)
+    records = path.read_text().splitlines()
+    dependent = json.loads(records[-1])
+    dependent["id"] = "dependent"
+    dependent["parentId"] = "broken"
+    path.write_text(
+        "\n".join(
+            records
+            + [
+                '{"type":"message","id":"broken","parentId":"missing",',
+                json.dumps(dependent),
+            ]
+        )
+        + "\n"
+    )
+
+    with pytest.raises(ValueError, match="broken session parent chain"):
+        editor.list(str(agent.id))
