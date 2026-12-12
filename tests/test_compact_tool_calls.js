@@ -31,15 +31,17 @@ function harness() {
   const handlers = new Map();
   const commands = new Map();
   const toolRenderers = [];
+  const markdownTransformers = [];
   const notifications = [];
   const pi = {
     on(name, handler) { handlers.set(name, handler); },
     registerCommand(name, command) { commands.set(name, command); },
     registerToolRenderer(renderer) { toolRenderers.push(renderer); },
+    registerMarkdownTransformer(transformer, options) { markdownTransformers.push({ transformer, options }); },
   };
   const ctx = { ui: { notify(...args) { notifications.push(args); }, async select() {} } };
   extension(pi);
-  return { handlers, commands, toolRenderers, notifications, ctx };
+  return { handlers, commands, toolRenderers, markdownTransformers, notifications, ctx };
 }
 
 const theme = {
@@ -83,6 +85,31 @@ test("shows thinking in a distinct clickable square before tools", () => {
   row.handleMouse({ type: "click", button: "left", x: 2, y: 0 });
   assert.equal(invalidations, 1);
   assert.match(row.render(80).slice(1).join("\n"), /Consider options carefully\./);
+});
+
+test("hides normal thinking transcript and recovers finalized thinking into the square", () => {
+  const { handlers, markdownTransformers, toolRenderers } = harness();
+  assert.equal(markdownTransformers.length, 1);
+  assert.deepEqual(markdownTransformers[0].options, { messageTypes: ["assistant-thinking"] });
+  assert.equal(
+    markdownTransformers[0].transformer("visible reasoning", { messageType: "assistant-thinking", isStreaming: true }),
+    "",
+  );
+  assert.equal(
+    markdownTransformers[0].transformer("answer", { messageType: "assistant", isStreaming: false }),
+    "answer",
+  );
+
+  handlers.get("message_start")({ message: { role: "user" } });
+  handlers.get("message_end")({
+    message: { role: "assistant", content: [{ type: "thinking", thinking: "Finalized reasoning." }] },
+  });
+  start(handlers, "one", "read");
+  const renderers = toolRenderers[0]("read", () => ({}));
+  const row = renderers.renderCall({}, theme, { toolCallId: "one", invalidate() {} });
+  assert.equal(row.render(80)[0], "<customMessageBg> thinking </customMessageBg> <toolPendingBg> read </toolPendingBg>");
+  row.handleMouse({ type: "click", button: "left", x: 2, y: 0 });
+  assert.match(row.render(80).slice(1).join("\n"), /Finalized reasoning\./);
 });
 
 test("wraps whole squares and supports clicking later rows", () => {

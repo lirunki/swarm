@@ -189,6 +189,13 @@ function extension(pi) {
     if (event && event.message && event.message.role === "user") nextToolStartsBatch = true;
   });
 
+  // Pi otherwise renders thinking as its own Markdown transcript block. The compact
+  // square is the sole visible representation while this renderer is enabled.
+  pi.registerMarkdownTransformer((markdown, context) => {
+    if (state.enabled && context && context.messageType === "assistant-thinking") return "";
+    return markdown;
+  }, { messageTypes: ["assistant-thinking"] });
+
   pi.on("message_update", event => {
     if (!state.enabled || !event || !event.assistantMessageEvent) return;
     const update = event.assistantMessageEvent;
@@ -205,6 +212,22 @@ function extension(pi) {
       thinking.thinking = String(update.content || thinking.thinking || "");
       thinking.status = "success";
     }
+    redrawFirstRow();
+  });
+
+  pi.on("message_end", event => {
+    if (!state.enabled || !event || !event.message || event.message.role !== "assistant") return;
+    const blocks = Array.isArray(event.message.content) ? event.message.content : [];
+    const text = blocks
+      .filter(block => block && block.type === "thinking" && typeof block.thinking === "string")
+      .map(block => block.thinking)
+      .join("\n")
+      .trim();
+    if (!text) return;
+    if (nextToolStartsBatch) resetBatch();
+    const thinking = ensureThinking();
+    thinking.thinking = text;
+    thinking.status = "success";
     redrawFirstRow();
   });
 
