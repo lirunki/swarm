@@ -6,6 +6,14 @@ const {
   wrapTextWithAnsi,
 } = require("@earendil-works/pi-tui");
 
+class HiddenToolComponent {
+  render() {
+    return [];
+  }
+
+  invalidate() {}
+}
+
 const WIDGET_ID = "swarm.compact-tool-calls";
 const MAX_CALLS = 24;
 const MAX_DETAIL_CHARS = 12000;
@@ -111,6 +119,14 @@ function extension(pi) {
   const state = { calls: [], selectedIndex: -1 };
   let widgetInstalled = false;
 
+  // The compact strip replaces Pi's normal one-row-per-tool transcript rendering.
+  // Without this resolver the widget merely duplicates the existing tools view.
+  pi.registerToolRenderer((_toolName, _next) => ({
+    renderShell: "self",
+    renderCall: () => new HiddenToolComponent(),
+    renderResult: () => new HiddenToolComponent(),
+  }));
+
   function installWidget(ctx) {
     if (widgetInstalled || ctx.mode !== "tui") return;
     widgetInstalled = true;
@@ -186,6 +202,7 @@ function extension(pi) {
 module.exports = extension;
 module.exports.extension = extension;
 module.exports.CompactToolCallsComponent = CompactToolCallsComponent;
+module.exports.HiddenToolComponent = HiddenToolComponent;
 module.exports.detailText = detailText;
 module.exports.resultText = resultText;
 module.exports.statusBackground = statusBackground;

@@ -37,12 +37,16 @@ function harness() {
   const handlers = new Map();
   const widgets = [];
   const commands = new Map();
+  const toolRenderers = [];
   const pi = {
     on(name, handler) {
       handlers.set(name, handler);
     },
     registerCommand(name, command) {
       commands.set(name, command);
+    },
+    registerToolRenderer(renderer) {
+      toolRenderers.push(renderer);
     },
   };
   const ctx = {
@@ -58,7 +62,7 @@ function harness() {
     },
   };
   extension(pi);
-  return { commands, handlers, widgets, ctx };
+  return { commands, handlers, toolRenderers, widgets, ctx };
 }
 
 const theme = {
@@ -69,6 +73,21 @@ const theme = {
     return text;
   },
 };
+
+test("replaces normal tool rows with hidden renderers", () => {
+  const { toolRenderers } = harness();
+  assert.equal(toolRenderers.length, 1);
+
+  let nextCalled = false;
+  const renderers = toolRenderers[0]("read", () => {
+    nextCalled = true;
+    return { renderShell: "default" };
+  });
+  assert.equal(nextCalled, false);
+  assert.equal(renderers.renderShell, "self");
+  assert.deepEqual(renderers.renderCall({}).render(80), []);
+  assert.deepEqual(renderers.renderResult({}).render(80), []);
+});
 
 test("renders adjacent color-only boxes and expands details on click", () => {
   const { handlers, widgets, ctx } = harness();
