@@ -1,6 +1,8 @@
 "use strict";
 
 const {
+  Box,
+  Text,
   truncateToWidth,
   visibleWidth,
   wrapTextWithAnsi,
@@ -59,6 +61,37 @@ function statusBackground(call) {
   if (call.kind === "thinking") return "customMessageBg";
   if (call.status === "running") return "toolPendingBg";
   return call.status === "error" ? "toolErrorBg" : "toolSuccessBg";
+}
+
+function entryText(value) {
+  if (typeof value === "string") return value.trim();
+  if (!value || typeof value !== "object") return String(value || "").trim();
+  for (const key of ["text", "message", "summary", "content", "title", "label"]) {
+    if (typeof value[key] === "string" && value[key].trim()) return value[key].trim();
+  }
+  for (const key of ["observations", "reflections", "items"]) {
+    if (Array.isArray(value[key])) {
+      const text = value[key].map(entryText).filter(Boolean).join("\n");
+      if (text) return text;
+    }
+  }
+  return safeJson(value).trim();
+}
+
+function firstWord(text, fallback = "message") {
+  const match = String(text || "").trim().match(/[\p{L}\p{N}_-]+/u);
+  return match ? match[0] : fallback;
+}
+
+function catchAllEntryRenderer(entry, options, theme) {
+  const text = entryText(entry && entry.data);
+  const label = firstWord(text, firstWord(entry && entry.customType, "message"));
+  const box = new Box(0, 0, value => theme.bg("customMessageBg", value));
+  box.addChild(new Text(theme.fg("dim", ` ${label} `), 0, 0));
+  if (options && options.expanded) {
+    box.addChild(new Text(theme.fg("muted", text || "No message text was available."), 1, 0));
+  }
+  return box;
 }
 
 class CompactToolCallsComponent {
@@ -137,6 +170,29 @@ function extension(pi) {
   let nextToolStartsBatch = true;
   let firstRowInvalidate;
   let redrawScheduled = false;
+  const catchAllEntryTypes = new Set();
+
+  function registerCatchAllEntryType(customType) {
+    const type = String(customType || "").trim();
+    if (!type || catchAllEntryTypes.has(type)) return;
+    catchAllEntryTypes.add(type);
+    pi.registerEntryRenderer(type, catchAllEntryRenderer);
+  }
+
+  // Passive custom entries are transcript prints, unlike ask/select/editor UI.
+  // Discover their types before Pi renders each new entry and when restoring a session.
+  pi.on("session_start", (_event, ctx) => {
+    const branch = ctx && ctx.sessionManager && typeof ctx.sessionManager.getBranch === "function"
+      ? ctx.sessionManager.getBranch()
+      : [];
+    for (const entry of branch || []) {
+      if (entry && entry.type === "custom") registerCatchAllEntryType(entry.customType);
+    }
+  });
+  pi.on("entry_appended", event => {
+    const entry = event && event.entry;
+    if (entry && entry.type === "custom") registerCatchAllEntryType(entry.customType);
+  });
 
   // Only the first tool row owns the shared component. Updates invalidate that one
   // row through a coalesced microtask; later rows never invalidate each other.
@@ -317,3 +373,6 @@ module.exports.HiddenToolComponent = HiddenToolComponent;
 module.exports.detailText = detailText;
 module.exports.resultText = resultText;
 module.exports.statusBackground = statusBackground;
+module.exports.entryText = entryText;
+module.exports.firstWord = firstWord;
+module.exports.catchAllEntryRenderer = catchAllEntryRenderer;

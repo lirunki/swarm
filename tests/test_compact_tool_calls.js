@@ -7,7 +7,22 @@ const test = require("node:test");
 const originalLoad = Module._load;
 Module._load = function load(request, parent, isMain) {
   if (request === "@earendil-works/pi-tui") {
+    class Container {
+      constructor() { this.children = []; }
+      addChild(child) { this.children.push(child); }
+      render(width) { return this.children.flatMap(child => child.render(width)); }
+    }
+    class Box extends Container {
+      constructor(_x, _y, color) { super(); this.color = color; }
+      render(width) { return super.render(width).map(line => this.color(line)); }
+    }
+    class Text {
+      constructor(text) { this.text = text; }
+      render() { return String(this.text).split("\n"); }
+    }
     return {
+      Box,
+      Text,
       visibleWidth: text => String(text).replace(/\x1b\[[0-9;]*m/g, "").length,
       truncateToWidth: (text, width) => String(text).slice(0, Math.max(0, width)),
       wrapTextWithAnsi(text, width) {
@@ -32,21 +47,23 @@ function harness() {
   const commands = new Map();
   const toolRenderers = [];
   const markdownTransformers = [];
+  const entryRenderers = new Map();
   const notifications = [];
   const pi = {
     on(name, handler) { handlers.set(name, handler); },
     registerCommand(name, command) { commands.set(name, command); },
     registerToolRenderer(renderer) { toolRenderers.push(renderer); },
     registerMarkdownTransformer(transformer, options) { markdownTransformers.push({ transformer, options }); },
+    registerEntryRenderer(customType, renderer) { entryRenderers.set(customType, renderer); },
   };
   const ctx = { ui: { notify(...args) { notifications.push(args); }, async select() {} } };
   extension(pi);
-  return { handlers, commands, toolRenderers, markdownTransformers, notifications, ctx };
+  return { handlers, commands, toolRenderers, markdownTransformers, entryRenderers, notifications, ctx };
 }
 
 const theme = {
   bg(name, text) { return `<${name}>${text}</${name}>`; },
-  fg(_name, text) { return text; },
+  fg(name, text) { return name === "dim" ? `<dim>${text}</dim>` : text; },
 };
 
 function start(h, id, name, args = {}) {
@@ -213,6 +230,47 @@ test("slash command disables compact rendering and delegates new rows", async ()
   await commands.get("compact-tools").handler("on", ctx);
   assert.notEqual(toolRenderers[0]("read", next), fallback);
   assert.match(notifications.at(-1)[0], /enabled/);
+});
+
+test("renders passive custom entries as faded first-word catch-all squares", () => {
+  const { handlers, entryRenderers } = harness();
+  handlers.get("entry_appended")({
+    entry: {
+      type: "custom",
+      customType: "om.observations.recorded",
+      data: { observations: [{ content: "Recorded a durable observation." }] },
+    },
+  });
+  const renderer = entryRenderers.get("om.observations.recorded");
+  assert.ok(renderer);
+
+  const collapsed = renderer({
+    customType: "om.observations.recorded",
+    data: { observations: [{ content: "Recorded a durable observation." }] },
+  }, { expanded: false }, theme);
+  assert.deepEqual(collapsed.render(80), ["<customMessageBg><dim> Recorded </dim></customMessageBg>"]);
+
+  const expanded = renderer({
+    customType: "om.observations.recorded",
+    data: { observations: [{ content: "Recorded a durable observation." }] },
+  }, { expanded: true }, theme);
+  assert.match(expanded.render(80).join("\n"), /Recorded a durable observation\./);
+});
+
+test("discovers catch-all entry types when restoring a session", () => {
+  const { handlers, entryRenderers } = harness();
+  handlers.get("session_start")({}, {
+    sessionManager: {
+      getBranch() {
+        return [
+          { type: "custom", customType: "swarm.thinking-context-pruner.thinking" },
+          { type: "message", customType: "ignored" },
+        ];
+      },
+    },
+  });
+  assert.ok(entryRenderers.has("swarm.thinking-context-pruner.thinking"));
+  assert.equal(entryRenderers.has("ignored"), false);
 });
 
 test("details show thinking text or execution output rather than tool arguments", () => {
