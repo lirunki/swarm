@@ -179,19 +179,23 @@ function extension(pi) {
     pi.registerEntryRenderer(type, catchAllEntryRenderer);
   }
 
-  // Passive custom entries are transcript prints, unlike ask/select/editor UI.
-  // Discover their types before Pi renders each new entry and when restoring a session.
+  // Passive transcript entries are separate from ask/select/editor interactions.
+  // Pi does not expose entry_appended as an extension event, so register known producers
+  // eagerly and discover additional restored text-entry types during session_start.
+  for (const type of [
+    "om.observations.recorded",
+    "om.reflections.recorded",
+    "swarm.thinking-context-pruner.thinking",
+  ]) registerCatchAllEntryType(type);
   pi.on("session_start", (_event, ctx) => {
     const branch = ctx && ctx.sessionManager && typeof ctx.sessionManager.getBranch === "function"
       ? ctx.sessionManager.getBranch()
       : [];
     for (const entry of branch || []) {
-      if (entry && entry.type === "custom") registerCatchAllEntryType(entry.customType);
+      if (entry && entry.type === "custom" && entryText(entry.data)) {
+        registerCatchAllEntryType(entry.customType);
+      }
     }
-  });
-  pi.on("entry_appended", event => {
-    const entry = event && event.entry;
-    if (entry && entry.type === "custom") registerCatchAllEntryType(entry.customType);
   });
 
   // Only the first tool row owns the shared component. Updates invalidate that one

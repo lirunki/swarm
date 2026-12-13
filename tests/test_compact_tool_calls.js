@@ -233,14 +233,7 @@ test("slash command disables compact rendering and delegates new rows", async ()
 });
 
 test("renders passive custom entries as faded first-word catch-all squares", () => {
-  const { handlers, entryRenderers } = harness();
-  handlers.get("entry_appended")({
-    entry: {
-      type: "custom",
-      customType: "om.observations.recorded",
-      data: { observations: [{ content: "Recorded a durable observation." }] },
-    },
-  });
+  const { entryRenderers } = harness();
   const renderer = entryRenderers.get("om.observations.recorded");
   assert.ok(renderer);
 
@@ -270,6 +263,8 @@ test("discovers catch-all entry types when restoring a session", () => {
     },
   });
   assert.ok(entryRenderers.has("swarm.thinking-context-pruner.thinking"));
+  assert.ok(entryRenderers.has("om.observations.recorded"));
+  assert.ok(entryRenderers.has("om.reflections.recorded"));
   assert.equal(entryRenderers.has("ignored"), false);
 });
 
