@@ -176,6 +176,16 @@ def test_tmux_menu_rejects_unmanaged_and_unknown_actions(tmp_path):
         proc.tmux_action(agent, "send-keys")
 
 
+def test_launch_removes_tmux_prefix_period_binding(tmp_path):
+    store = Store(tmp_path / "registry")
+    agent = _make_agent(store, tmp_path / "work")
+    proc = Processes(store)
+
+    commands = _launching(proc, agent)
+
+    assert ("unbind-key", "-T", "prefix", ".") in commands
+
+
 def test_launch_still_passes_api_url(tmp_path, monkeypatch):
     monkeypatch.delenv("SWARM_API_CA_FILE", raising=False)
 

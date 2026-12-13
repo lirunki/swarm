@@ -45,6 +45,10 @@ class Processes:
     def target(agent: Agent) -> str:
         return f"swarm-{UUID(str(agent.id))}"
 
+    def configure_server(self) -> None:
+        """Apply Swarm-owned tmux key behavior to the isolated server."""
+        self.run("unbind-key", "-T", "prefix", ".", check=False)
+
     def window_counts(self) -> dict[str, int]:
         """One read-only tmux query for all managed sessions, excluding extra panes."""
         result = self.run("list-windows", "-a", "-F", "#{session_name}", check=False)
@@ -331,6 +335,7 @@ class Processes:
                 raise RuntimeError(
                     "New session identity changed before launch; barrier was not released"
                 )
+            self.configure_server()
             self.run("set-option", "-t", sid, "remain-on-exit", "on")
             self.run("set-option", "-t", sid, "status", "off")
             self.run("set-option", "-t", sid, "history-limit", "10000")
@@ -443,6 +448,7 @@ class Processes:
             "sleep 86400",
         )
         try:
+            self.configure_server()
             self.run("set-option", "-t", target, "remain-on-exit", "on")
             self.run("set-option", "-t", target, "status", "off")
             self.run("set-option", "-t", target, "history-limit", "10000")
