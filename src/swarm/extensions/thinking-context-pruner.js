@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { Text } = require("@earendil-works/pi-tui");
+const { Box, Text } = require("@earendil-works/pi-tui");
 
 const EXTENSION_ID = "swarm.thinking-context-pruner";
 const THINKING_ENTRY = `${EXTENSION_ID}.thinking`;
@@ -186,9 +186,11 @@ function extension(pi) {
   pi.registerEntryRenderer(THINKING_ENTRY, (entry, { expanded }, theme) => {
     const data = thinkingEntryData(entry);
     if (!data) return undefined;
-    const title = theme.fg("accent", `Thinking (${data.provider || "unknown"}/${data.model || "unknown"})`);
-    const preview = data.text.split(/\r?\n/, 1)[0].slice(0, 240);
-    return new Text(`${title}\n${theme.fg("muted", expanded ? data.text : preview)}`, 0, 0);
+    const first = data.text.trim().match(/[\p{L}\p{N}_-]+/u)?.[0] || "thinking";
+    const box = new Box(0, 0, value => theme.bg("customMessageBg", value));
+    box.addChild(new Text(theme.fg("dim", ` ${first} `), 0, 0));
+    if (expanded) box.addChild(new Text(theme.fg("muted", data.text), 1, 0));
+    return box;
   });
 
   pi.registerCommand("thinking-copy", {

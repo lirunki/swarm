@@ -19,7 +19,14 @@ function load(env = {}) {
     setTimeout,
     clearTimeout,
     require(name) {
-      if (name === '@earendil-works/pi-tui') return {Text: class Text { constructor(text, x, y) { Object.assign(this, {text, x, y}); } }};
+      if (name === '@earendil-works/pi-tui') {
+        class Text { constructor(text, x, y) { Object.assign(this, {text, x, y}); } }
+        class Box {
+          constructor(x, y, color) { Object.assign(this, {x, y, color, children: []}); }
+          addChild(child) { this.children.push(child); }
+        }
+        return {Box, Text};
+      }
       return require(name);
     },
   });
@@ -95,6 +102,23 @@ test('strip-signatures option removes the opaque signature payload too', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(result.message.content)), []);
 });
 
+test('retained thinking renders as a faded first-word square with full text only when expanded', () => {
+  const h = load();
+  const renderer = h.renderers.get('swarm.thinking-context-pruner.thinking');
+  const entry = {type: 'custom', customType: 'swarm.thinking-context-pruner.thinking', data: {provider: 'test', model: 'model', text: 'Considering the complete reasoning text'}};
+  const theme = {
+    bg(name, text) { return `<${name}>${text}</${name}>`; },
+    fg(name, text) { return `<${name}>${text}</${name}>`; },
+  };
+  const collapsed = renderer(entry, {expanded: false}, theme);
+  assert.equal(collapsed.children.length, 1);
+  assert.match(collapsed.children[0].text, /Considering/);
+  assert.doesNotMatch(collapsed.children[0].text, /complete reasoning text/);
+  const expanded = renderer(entry, {expanded: true}, theme);
+  assert.equal(expanded.children.length, 2);
+  assert.match(expanded.children[1].text, /Considering the complete reasoning text/);
+});
+
 test('commands restore from branch and render retained copy as non-context custom entry', async () => {
   const h = load();
   h.entries[0] && h.branch.push(h.entries[0]);
@@ -108,8 +132,11 @@ test('commands restore from branch and render retained copy as non-context custo
   assert.deepEqual(JSON.parse(JSON.stringify(result.message.content)), []);
   assert.equal(fresh.entries.length, 0);
   const retained = {type: 'custom', customType: 'swarm.thinking-context-pruner.thinking', data: {provider: 'p', model: 'm', text: 'retained thought'}};
-  const rendered = fresh.renderers.get(retained.customType)(retained, {expanded: false}, {fg: (color, text) => `${color}:${text}`});
-  assert.match(rendered.text, /Thinking \(p\/m\)/);
+  const rendered = fresh.renderers.get(retained.customType)(retained, {expanded: false}, {
+    bg: (color, text) => `${color}:${text}`,
+    fg: (color, text) => `${color}:${text}`,
+  });
+  assert.match(rendered.children[0].text, /retained/);
   await fresh.commands.get('thinking-copy').handler('', {...fresh.ctx, sessionManager: {getBranch: () => [retained]}});
   assert.match(fresh.notifications.at(-1)[0], /retained thought/);
 });
