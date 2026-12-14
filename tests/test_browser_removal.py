@@ -65,6 +65,23 @@ def test_unreachable_alive_retains_entry_and_force_needs_new_uuid(removal):
     assert registry._read()["browsers"]
 
 
+def test_force_unregisters_when_restart_ownership_cannot_be_verified(removal):
+    registry, launcher, browser_id = removal
+    launcher.identities.clear()
+    launcher.force_stop = lambda *args: (_ for _ in ()).throw(
+        RuntimeError(
+            "Cannot verify process ownership after controller restart. "
+            "Close the dedicated browser manually, then retry Remove; profile files are preserved."
+        )
+    )
+    profile = registry._manager(registry._read()["browsers"][0]).profile
+
+    result = registry.remove(operation(1, id=browser_id, force=True))
+
+    assert result["browsers"] == []
+    assert profile.exists()
+
+
 def test_verified_force_only_and_preserves_profile(removal):
     registry, launcher, browser_id = removal
     launcher.identities.clear()

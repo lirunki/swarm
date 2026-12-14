@@ -1005,9 +1005,18 @@ class BrowserRegistry:
                     )
                     self._write(current)
             if record["kind"] == "managed":
-                self._manager(record).remove(
-                    request["request_id"], force=request.get("force", False)
-                )
+                try:
+                    self._manager(record).remove(
+                        request["request_id"], force=request.get("force", False)
+                    )
+                except (BrowserError, RuntimeError, ValueError, OSError):
+                    # Force Remove is also the explicit escape hatch for stale
+                    # registry entries whose process ownership cannot be proven
+                    # after a controller restart. Never guess at or kill an
+                    # unverified process; unregister the entry and preserve its
+                    # dedicated profile so the user can close/recover it manually.
+                    if not request.get("force", False):
+                        raise
             return self._finish_remove(record, request, payload_hash)
 
     def _finish_remove(self, record, request, payload_hash):
