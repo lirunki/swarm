@@ -229,6 +229,7 @@ def validate_config(config):
                 "connection",
                 "recover",
                 "allow_remote_restart",
+                "allow_remote_procedures",
                 "allow_saved_relay_settings",
             },
             "server",
@@ -237,7 +238,9 @@ def validate_config(config):
             raise SetupError("Unsupported dashboard bind address.")
         _port(server["port"])
         _tls(server["tls"])
-        for field in ("recover", "allow_remote_restart", "allow_saved_relay_settings"):
+        for field in (
+            "recover", "allow_remote_restart", "allow_remote_procedures", "allow_saved_relay_settings"
+        ):
             if type(server[field]) is not bool:
                 raise SetupError("Server policies must be booleans.")
         if server["password_file"] is not None:
@@ -273,6 +276,8 @@ def validate_config(config):
                 raise SetupError("A relay-connected dashboard requires a browser password.")
         if server["allow_remote_restart"] and connection is None:
             raise SetupError("Remote restart requires an explicit relay connection.")
+        if server["allow_remote_procedures"] and connection is None:
+            raise SetupError("Remote stored procedures require an explicit relay connection.")
         if server["allow_saved_relay_settings"] and not server["password_file"]:
             raise SetupError("Saved relay profiles require a browser password too.")
         if server["host"] == "0.0.0.0" and (not server["tls"] or not server["password_file"]):
@@ -562,6 +567,10 @@ def collect_config(console, *, runtime_dir, source_dir, pi, config_path):
                 connection
                 and console.yes("Allow authenticated remote controller/agent restarts?", False)
             ),
+            "allow_remote_procedures": bool(
+                connection
+                and console.yes("Allow authenticated remote stored procedure execution?", False)
+            ),
             "allow_saved_relay_settings": allow_saved,
         }
     entries = [str(Path(runtime_dir) / "venv/bin"), str(Path(pi).parent)]
@@ -631,6 +640,8 @@ def service_commands(config):
             args += ["--password-file", server["password_file"]]
         if server["allow_remote_restart"]:
             args.append("--allow-remote-restart")
+        if server["allow_remote_procedures"]:
+            args.append("--allow-remote-procedures")
         if server["connection"]:
             c = server["connection"]
             args += [

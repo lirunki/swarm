@@ -31,6 +31,7 @@ def config(tmp_path):
             "connection": None,
             "recover": False,
             "allow_remote_restart": False,
+            "allow_remote_procedures": False,
             "allow_saved_relay_settings": False,
         },
     }

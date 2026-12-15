@@ -7,6 +7,7 @@ import pytest
 from swarm.adapters import (
     COMPACT_TOOL_CALLS_EXTENSION,
     MAILBOX_EXTENSION,
+    STORED_PROCEDURES_EXTENSION,
     THINKING_PRUNER_EXTENSION,
     PiAdapter,
 )
@@ -71,6 +72,7 @@ def test_pi_adapter_includes_packaged_extensions(tmp_path, monkeypatch):
         str(MAILBOX_EXTENSION),
         str(THINKING_PRUNER_EXTENSION),
         str(COMPACT_TOOL_CALLS_EXTENSION),
+        str(STORED_PROCEDURES_EXTENSION),
     ]
     assert all(Path(extension).is_file() for extension in extension_args)
 

@@ -15,6 +15,7 @@ MAILBOX_EXTENSION = Path(__file__).parent / "extensions" / "mailbox.js"
 DECISION_EXTENSION = Path(__file__).parent / "extensions" / "decision.js"
 THINKING_PRUNER_EXTENSION = Path(__file__).parent / "extensions" / "thinking-context-pruner.js"
 COMPACT_TOOL_CALLS_EXTENSION = Path(__file__).parent / "extensions" / "compact-tool-calls.js"
+STORED_PROCEDURES_EXTENSION = Path(__file__).parent / "extensions" / "stored-procedures.js"
 
 
 class Adapter(Protocol):
@@ -50,6 +51,8 @@ class PiAdapter:
             agent_path(THINKING_PRUNER_EXTENSION),
             "--extension",
             agent_path(COMPACT_TOOL_CALLS_EXTENSION),
+            "--extension",
+            agent_path(STORED_PROCEDURES_EXTENSION),
             "--append-system-prompt",
             f"You are a Swarm-managed agent. Read {skill} before working. "
             "Use its file-based reporting protocol for real status changes and concise "

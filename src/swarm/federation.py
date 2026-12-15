@@ -95,6 +95,7 @@ class FederationConfig:
     api_key: str = field(repr=False)
     local_api_url: str
     allow_remote_restart: bool = False
+    allow_remote_procedures: bool = False
 
     def validate(self) -> None:
         parsed = urllib.parse.urlsplit(self.url)
@@ -260,6 +261,7 @@ class FederationClient:
                                 "name": self.config.name,
                                 "capabilities": {
                                     "remote_restart": self.config.allow_remote_restart,
+                                    "remote_procedures": self.config.allow_remote_procedures,
                                     "password_required": self._auth_required(),
                                 },
                             }
@@ -698,6 +700,9 @@ class FederationClient:
                 raise ValueError("invalid remote API request")
             self._validate_remote_path(path)
             cleanup_route = _is_cleanup_route(method, path)
+            procedure_route = path == "/api/stored-procedures" or path.startswith(
+                "/api/stored-procedures/"
+            )
             body = base64.b64decode(payload.get("body", ""), validate=True)
             query = payload.get("query", "")
             self._validate_query(query)
@@ -707,6 +712,7 @@ class FederationClient:
             if (
                 self._auth_required()
                 and path not in {"/api/auth/login", "/api/auth/status"}
+                and not (procedure_route and self.config.allow_remote_procedures)
                 and not self._authorized(authorization)
             ):
                 # Public authentication endpoints must remain reachable for status/login.
@@ -737,6 +743,13 @@ class FederationClient:
                         }
                     ).encode(),
                 }
+            elif procedure_route and not self.config.allow_remote_procedures:
+                response = {
+                    "status": 403,
+                    "content_type": "application/json",
+                    "content_disposition": None,
+                    "_body": b'{"detail":"remote stored procedure execution is disabled; enable --allow-remote-procedures"}',
+                }
             elif cleanup_route and self.cleanup_rpc_lock.locked():
                 response = {
                     "status": 503,
@@ -746,9 +759,14 @@ class FederationClient:
                 }
             else:
                 slot = self.cleanup_rpc_lock if cleanup_route else nullcontext()
+                local_authorization = (
+                    f"Bearer {self.access.service_token}"
+                    if procedure_route and self.access is not None and self._auth_required()
+                    else authorization
+                )
                 async with slot:
                     response = await asyncio.to_thread(
-                        self._local_request, method, path, query, body, authorization
+                        self._local_request, method, path, query, body, local_authorization
                     )
                 if (
                     self._auth_required()

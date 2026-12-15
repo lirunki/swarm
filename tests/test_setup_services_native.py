@@ -54,6 +54,7 @@ def test_saved_setup_starts_tls_server_and_stops_it_with_supervisor(tmp_path, wi
             "connection": None,
             "recover": False,
             "allow_remote_restart": False,
+            "allow_remote_procedures": False,
             "allow_saved_relay_settings": False,
         },
     }

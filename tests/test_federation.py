@@ -56,6 +56,52 @@ def test_remote_restart_is_denied_unless_controller_opted_in():
     asyncio.run(exercise())
 
 
+def test_remote_procedure_execution_is_denied_unless_controller_opted_in():
+    async def exercise():
+        client = FederationClient(config(), lambda: {})
+        routed = []
+        async def route(node_id, payload):
+            routed.append((node_id, payload))
+        client._route = route
+        await client._serve_rpc("node-b", {
+            "request_id": "request-procedure", "method": "POST",
+            "path": "/api/stored-procedures/test.py/execute", "query": "", "body": "",
+        })
+        response = routed[0][1]
+        assert response["status"] == 403
+        assert b"allow-remote-procedures" in base64.b64decode(response["body"])
+
+    asyncio.run(exercise())
+
+
+def test_remote_procedure_opt_in_forwards_with_local_service_identity():
+    async def exercise():
+        class Access:
+            required = True
+            service_token = "s" * 48
+        client = FederationClient(config(allow_remote_procedures=True), lambda: {}, Access())
+        routed = []
+        async def route(node_id, payload):
+            routed.append((node_id, payload))
+        client._route = route
+        captured = {}
+        def local(method, path, query, body, authorization):
+            captured.update(method=method, path=path, authorization=authorization)
+            return {"status": 200, "content_type": "application/json", "content_disposition": None, "_body": b"{}"}
+        client._local_request = local
+        await client._serve_rpc("node-b", {
+            "request_id": "request-procedure", "method": "GET",
+            "path": "/api/stored-procedures", "query": "", "body": "",
+        })
+        assert captured == {
+            "method": "GET", "path": "/api/stored-procedures",
+            "authorization": "Bearer " + "s" * 48,
+        }
+        assert routed[0][1]["status"] == 200
+
+    asyncio.run(exercise())
+
+
 def test_rpc_response_is_chunked_and_reassembled_without_relay_frame_growth():
     async def exercise():
         sender = FederationClient(config(), lambda: {})

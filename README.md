@@ -556,7 +556,14 @@ conservatively blocks while any native Pi has an unknown working folder.
   `- [Inventory CSV](inventory.py) — Summarizes a local inventory CSV.`
   Provide detailed usage in `inventory.py.md` or a side-effect-free `--help`.
   The dashboard shows the source and sidecar as text; it never runs the script,
-  not even to collect its help. Review shared code before using it.
+  not even to collect its help. Review shared code before using it. Managed agents
+  also receive the `swarm_procedure` tool, which can list, inspect, and execute
+  procedures locally or through a federated backend. Federated procedure access is
+  denied unless the destination controller starts with `--allow-remote-procedures`.
+  Strict mode requires the destination's published script hash to match. Transfer
+  mode may fetch a published definition from one backend and execute that exact
+  source on another opted-in backend; this is remote code execution by the
+  destination controller account and should be enabled only between trusted Swarms.
 - **Agent cleanup prompt:** Optionally set one when creating an agent, with or
   without a Task. An explicit **Forget** or **Archive and forget** runs the prompt
   in the managed Pi session before removal; **Stop** does not run it. A stopped

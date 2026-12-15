@@ -37,6 +37,7 @@ class RelaySettings:
         self.path = store.home / "relay-settings.json"
         self.local_api_url = initial.local_api_url if initial else local_api_url
         self.allow_remote_restart = bool(initial and initial.allow_remote_restart)
+        self.allow_remote_procedures = bool(initial and initial.allow_remote_procedures)
         self.state_provider = state_provider
         self.access = access
         self.lock = asyncio.Lock()
@@ -72,6 +73,7 @@ class RelaySettings:
             api_key=key,
             local_api_url=self.local_api_url,
             allow_remote_restart=self.allow_remote_restart,
+            allow_remote_procedures=self.allow_remote_procedures,
         )
         config.validate()
         return config
@@ -111,7 +113,7 @@ class RelaySettings:
     def _save(self, config: FederationConfig, enabled: bool) -> None:
         data = asdict(config)
         # Host API origin and restart capability are process policy, never browser-controlled.
-        for key in ("local_api_url", "allow_remote_restart"):
+        for key in ("local_api_url", "allow_remote_restart", "allow_remote_procedures"):
             data.pop(key)
         atomic_write(
             self.path,

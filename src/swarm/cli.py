@@ -144,6 +144,11 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="allow authenticated federated requests for backend and fleet agent restarts",
     )
+    serve.add_argument(
+        "--allow-remote-procedures",
+        action="store_true",
+        help="allow authenticated federated stored procedure execution",
+    )
     relay = commands.add_parser("relay", help="operate the HTTPS/WSS federation relay")
     relay_commands = relay.add_subparsers(dest="relay_command", required=True)
     relay_serve = relay_commands.add_parser("serve", help="run the federation relay")
@@ -156,6 +161,25 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("list", help="list agent records as JSON")
     commands.add_parser("p", help="alias for list (all agent records as JSON)")
     commands.add_parser("doctor", help="check runtime prerequisites")
+    procedures = commands.add_parser(
+        "procedure", help="list, inspect, or execute stored procedures through Swarm APIs"
+    )
+    procedure_commands = procedures.add_subparsers(dest="procedure_command", required=True)
+    procedure_list = procedure_commands.add_parser("list", help="list procedures on a backend")
+    procedure_list.add_argument("--backend", default="local", help="local or federated node ID")
+    procedure_list.add_argument("--query", default="")
+    procedure_show = procedure_commands.add_parser("show", help="read a procedure definition")
+    procedure_show.add_argument("script")
+    procedure_show.add_argument("--backend", default="local", help="local or federated node ID")
+    procedure_run = procedure_commands.add_parser("run", help="execute a stored procedure")
+    procedure_run.add_argument("script")
+    procedure_run.add_argument("--backend", default="local", help="execution backend")
+    procedure_run.add_argument("--source-backend", default=None, help="definition backend")
+    procedure_run.add_argument("--mode", choices=["strict", "transfer"], default="strict")
+    procedure_run.add_argument("--timeout", type=int, default=30)
+    procedure_run.add_argument(
+        "--argument", action="append", default=[], help="procedure argument (repeatable)"
+    )
     archive_history = commands.add_parser(
         "archive-history", help="archive old saved model context without an LLM"
     )
@@ -388,6 +412,51 @@ def _parent_id(args: argparse.Namespace) -> str:
             "must pass global --parent-id before the subcommand"
         )
     return parent_id
+
+
+def run_procedure_command(args: argparse.Namespace) -> dict:
+    from urllib.parse import quote, urlencode
+
+    from .agent_client import AgentClient
+
+    client = AgentClient(
+        args.api_url, token_file=local_path(args.home) / "api-auth" / "client.token"
+    )
+
+    def path(backend: str, suffix: str) -> str:
+        if backend == "local":
+            return suffix
+        return f"/api/federation/{quote(backend, safe='')}/proxy{suffix}"
+
+    if args.procedure_command == "list":
+        query = urlencode({"q": args.query}) if args.query else ""
+        suffix = "/api/stored-procedures" + ("?" + query if query else "")
+        return client.request("GET", path(args.backend, suffix), operation="procedure list")
+    if args.procedure_command == "show":
+        suffix = f"/api/stored-procedures/{quote(args.script, safe='')}"
+        return client.request("GET", path(args.backend, suffix), operation="procedure show")
+
+    source_backend = args.source_backend or args.backend
+    source_suffix = f"/api/stored-procedures/{quote(args.script, safe='')}"
+    definition = client.request(
+        "GET", path(source_backend, source_suffix), operation="procedure source"
+    )
+    body = {
+        "mode": args.mode,
+        "source_sha256": definition["sha256"],
+        "arguments": args.argument,
+        "timeout_seconds": args.timeout,
+    }
+    if args.mode == "transfer":
+        body["source"] = definition["source"]
+    execute_suffix = f"/api/stored-procedures/{quote(args.script, safe='')}/execute"
+    return client.request(
+        "POST",
+        path(args.backend, execute_suffix),
+        body=body,
+        timeout=args.timeout + 10,
+        operation="procedure run",
+    )
 
 
 def run_agent_command(args: argparse.Namespace) -> dict:
@@ -646,6 +715,9 @@ def main(argv: list[str] | None = None) -> None:
         if args.command in {"spawn", "agent"}:
             print(json.dumps(run_agent_command(args), indent=2))
             return
+        if args.command == "procedure":
+            print(json.dumps(run_procedure_command(args), indent=2))
+            return
         store = Store(args.home)
         if args.command == "serve":
             import uvicorn
@@ -664,9 +736,15 @@ def main(argv: list[str] | None = None) -> None:
                     api_key=_secret(args.relay_api_key_file, "SWARM_RELAY_API_KEY"),
                     local_api_url="",  # Filled after the local dashboard URL is known.
                     allow_remote_restart=args.allow_remote_restart,
+                    allow_remote_procedures=args.allow_remote_procedures,
                 )
-            elif args.relay_node_id or args.relay_api_key_file or args.allow_remote_restart:
-                raise ValueError("relay node/key/restart options require --relay-url")
+            elif (
+                args.relay_node_id
+                or args.relay_api_key_file
+                or args.allow_remote_restart
+                or args.allow_remote_procedures
+            ):
+                raise ValueError("relay node/key/remote capability options require --relay-url")
 
             network = args.host == "0.0.0.0"
             allowed_ips = list(dict.fromkeys(args.allowed_ips or []))
@@ -690,6 +768,7 @@ def main(argv: list[str] | None = None) -> None:
                     api_key=federation_config.api_key,
                     local_api_url=url,
                     allow_remote_restart=federation_config.allow_remote_restart,
+                    allow_remote_procedures=federation_config.allow_remote_procedures,
                 )
             print(
                 f"Swarm: {url}\nRegistry: {store.home}\nClosing the dashboard does not stop agents.",

@@ -89,7 +89,7 @@ from .session_edit import SessionDeleteRequest, SessionEditor
 from .sessions import AdoptRequest, Sessions
 from .starred_tabs import StarredTabsConflict, StarredTabsCorrupt, StarredTabsError
 from .store import Store
-from .stored_procedures import StoredProcedures
+from .stored_procedures import ProcedureConflict, ProcedureError, StoredProcedures
 from .tasks import MAX_TASK_BODY, TaskNotFound, Tasks
 from .terminal import bridge
 from .tool_inputs import RevertToolInputsRequest, ToolInputCompactor
@@ -716,6 +716,18 @@ def create_app(
         if procedure is None:
             raise HTTPException(status_code=404, detail="Stored procedure not found")
         return procedure
+
+    @app.post("/api/stored-procedures/{script}/execute")
+    async def execute_stored_procedure(script: str, request: Request):
+        body = await bounded_json(request, MAX_RPC_REQUEST)
+        try:
+            return await asyncio.to_thread(procedures.execute, script, body)
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="Stored procedure not found") from None
+        except ProcedureConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        except ProcedureError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
 
     async def model_config_body(request: Request) -> dict:
         raw = bytearray()

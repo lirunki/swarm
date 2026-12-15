@@ -32,6 +32,13 @@ not synced to other Swarms.
   without replacing existing entries: `- [Inventory CSV](inventory.py) — Summarizes a local inventory CSV.`
   Share no credentials, private data, or environment-specific secrets in the
   library. Script publication does not execute it or schedule it.
+- **Federated use:** The `swarm_procedure` tool can list/show a backend's catalog and
+  execute a procedure. `strict` mode runs only when the execution backend publishes
+  the same script hash. `transfer` mode fetches an indexed definition from a source
+  backend and runs those exact bytes on the selected execution backend. Remote access
+  requires that backend to opt in with `--allow-remote-procedures`; treat transfer
+  mode as remote code execution and use it only when the user's task authorizes the
+  source and destination trust boundary.
 
 ## Mandatory user notifications
 
