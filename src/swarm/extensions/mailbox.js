@@ -3,7 +3,11 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
+const { execFile } = require("node:child_process");
+const { promisify } = require("node:util");
 const { Type } = require("typebox");
+
+const execFileAsync = promisify(execFile);
 
 const MAX_INBOX_BYTES = 2 * 1024 * 1024;
 const MAX_RECEIPT_BYTES = 256 * 1024;
@@ -477,6 +481,55 @@ function mailboxExtension(pi) {
     });
     return state.inFlight;
   }
+
+  pi.registerCommand("swarmfork", {
+    description: "Fork this context into a new Swarm child and wait for user instructions",
+    handler: async (args, ctx) => {
+      if (args.trim()) {
+        ctx.ui.notify("Usage: /swarmfork", "error");
+        return;
+      }
+      if (!ctx.isIdle()) {
+        ctx.ui.notify("Wait for the current agent run to finish, then retry /swarmfork", "warning");
+        return;
+      }
+      const python = process.env.SWARM_PYTHON;
+      if (!python) {
+        ctx.ui.notify("SWARM_PYTHON is unavailable; this is not a managed Swarm session", "error");
+        return;
+      }
+      const suffix = randomUUID().replace(/-/g, "").slice(0, 10);
+      const branch = `swarm/fork-${suffix}`;
+      try {
+        const repository = (await execFileAsync("git", ["rev-parse", "--show-toplevel"], {
+          cwd: process.cwd(), encoding: "utf8", timeout: 10000,
+        })).stdout.trim();
+        const worktree = path.join(path.dirname(repository), `${path.basename(repository)}_${branch.replace(/\//g, "_")}`);
+        const requestId = `swarmfork-${suffix}`;
+        const instructions = "Do not begin work yet. Report waiting and ask the user for further instructions.";
+        const result = await execFileAsync(python, [
+          "-m", "swarm", "spawn",
+          "--request-id", requestId,
+          "--name", `Fork ${suffix}`,
+          "--goal", "Wait for further user instructions.",
+          "--repository", repository,
+          "--worktree", worktree,
+          "--branch", branch,
+          "--base", "HEAD",
+          "--context", "fork",
+          "--instructions", instructions,
+        ], { cwd: repository, encoding: "utf8", timeout: 30000, maxBuffer: 1024 * 1024 });
+        const response = JSON.parse(result.stdout);
+        const childId = response && response.agent && response.agent.id;
+        if (!childId) throw new Error("Swarm returned no child agent ID");
+        ctx.ui.notify(`Forked child ${childId} on ${branch}; it will wait for instructions`, "info");
+      } catch (error) {
+        const stderr = error && typeof error.stderr === "string" ? error.stderr.trim() : "";
+        const message = stderr || (error instanceof Error ? error.message : String(error));
+        ctx.ui.notify(`Could not fork Swarm child: ${message.slice(0, 500)}`, "error");
+      }
+    },
+  });
 
   pi.registerCommand("swarm-control-reload", {
     description: "Internal command used by the Swarm mailbox to safely reload this runtime",

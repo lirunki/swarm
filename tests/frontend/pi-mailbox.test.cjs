@@ -5,14 +5,15 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const { randomUUID } = require('node:crypto');
+const { promisify } = require('node:util');
 
 const extensionPath = path.join(__dirname, '../../src/swarm/extensions/mailbox.js');
 const extensionSource = fs.readFileSync(extensionPath, 'utf8');
 
-function loadExtension(env, clock = {}) {
+function loadExtension(env, clock = {}, execFile = null) {
   const timers = [];
   const context = vm.createContext({
-    process: { env },
+    process: { env, cwd: () => '/repo/swarm' },
     setInterval(callback, delay) {
       const timer = { callback, delay, cleared: false, unrefCalled: false, unref() { this.unrefCalled = true; } };
       timers.push(timer);
@@ -28,7 +29,7 @@ function loadExtension(env, clock = {}) {
     Object(properties) { return { type: 'object', properties }; },
     String(options = {}) { return { type: 'string', ...options }; },
   };
-  const localRequire = name => name === 'typebox' ? { Type: typeStub } : ['./output-spill.js','./history-reader.js','./decision.js'].includes(name) ? {default: () => {}} : require(name);
+  const localRequire = name => name === 'typebox' ? { Type: typeStub } : name === 'node:child_process' && execFile ? { execFile } : ['./output-spill.js','./history-reader.js','./decision.js'].includes(name) ? {default: () => {}} : require(name);
   const wrapper = vm.runInContext(`(function(require,module,exports,__filename,__dirname){${extensionSource}\n})`, context);
   wrapper(localRequire, module, module.exports, extensionPath, path.dirname(extensionPath));
   return { extension: module.exports, timers };
@@ -40,6 +41,7 @@ function createHarness(options = {}) {
     SWARM_CONTROL_DIR: directory,
     SWARM_CONTROL_EPOCH: options.epoch || randomUUID(),
     SWARM_AGENT_ID: options.agentId || randomUUID(),
+    ...(options.env || {}),
   };
   const sessionId = options.sessionId || randomUUID();
   const entries = options.entries || [];
@@ -49,7 +51,7 @@ function createHarness(options = {}) {
   let tool;
   let idle = options.idle !== undefined ? options.idle : true;
   let pending = options.pending || false;
-  const { extension, timers } = loadExtension(env, options.clock);
+  const { extension, timers } = loadExtension(env, options.clock, options.execFile);
   const pi = {
     on(name, handler) { handlers.set(name, handler); return () => handlers.delete(name); },
     registerCommand(name, registration) { commands.set(name, registration); },
@@ -76,7 +78,7 @@ function createHarness(options = {}) {
       calls.push(['shutdown']);
       if (options.shutdownError) throw new Error(options.shutdownError);
     },
-    ui: new Proxy({}, { get() { throw new Error('mailbox must not access UI/editor APIs'); } }),
+    ui: options.ui || new Proxy({}, { get() { throw new Error('mailbox must not access UI/editor APIs'); } }),
   };
   if (options.shutdownUnavailable) delete ctx.shutdown;
   function writeInbox(items, override = {}) {
@@ -128,6 +130,38 @@ function message(id = randomUUID(), text = 'Review the current test failure.') {
 function command(text, id = randomUUID()) {
   return { id, kind: 'command', text, sender_id: randomUUID(), status: 'executing' };
 }
+
+test('/swarmfork spawns a fork-context child that waits for user instructions', async t => {
+  const executions = [];
+  const notices = [];
+  const execFile = () => { throw new Error('callback path is unused'); };
+  execFile[promisify.custom] = async (file, args, options) => {
+    executions.push({ file, args, options });
+    return file === 'git'
+      ? { stdout: '/repo/swarm\n', stderr: '' }
+      : { stdout: JSON.stringify({ agent: { id: 'child-id' }, reused: false }), stderr: '' };
+  };
+  const h = createHarness({
+    execFile,
+    env: { SWARM_PYTHON: '/venv/python' },
+    ui: { notify(message, level) { notices.push([message, level]); } },
+  });
+  t.after(() => fs.rmSync(h.directory, { recursive: true, force: true }));
+
+  await h.commands.get('swarmfork').handler('', h.ctx);
+
+  assert.equal(executions[0].file, 'git');
+  assert.equal(Array.from(executions[0].args).join(' '), 'rev-parse --show-toplevel');
+  assert.equal(executions[1].file, '/venv/python');
+  assert.equal(Array.from(executions[1].args.slice(0, 3)).join(' '), '-m swarm spawn');
+  const joined = executions[1].args.join(' ');
+  assert.match(joined, /--context fork/);
+  assert.match(joined, /--goal Wait for further user instructions\./);
+  assert.match(joined, /Do not begin work yet\. Report waiting and ask the user for further instructions\./);
+  assert.match(joined, /--branch swarm\/fork-[0-9a-f]{10}/);
+  assert.match(joined, /--worktree \/repo\/swarm_swarm_fork-[0-9a-f]{10}/);
+  assert.deepEqual(notices, [['Forked child child-id on ' + executions[1].args[executions[1].args.indexOf('--branch') + 1] + '; it will wait for instructions', 'info']]);
+});
 
 test('factory starts no timer; session lifecycle writes heartbeat and stops polling', async t => {
   const h = createHarness();

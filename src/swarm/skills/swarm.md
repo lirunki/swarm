@@ -527,7 +527,10 @@ session. Fork snapshots are limited to 16 MiB each and 256 MiB total retained
 snapshots per registry. The character cap is not a provider token guarantee; use
 fresh context or compact first if the chosen model cannot fit it.
 **Never use pi's `/fork` on the parent session** (nor `/new`, `/clone`, or
-`/resume`) in a managed process.
+`/resume`) in a managed process. The user-facing `/swarmfork` command is the safe
+alternative: it creates a direct child in a new branch/worktree with `context=fork`,
+leaves the parent session unchanged, and starts the child with instructions to wait
+for the user's next request.
 
 Limits for agent-initiated spawns/wakes are four active children per parent,
 three child nesting levels, and a per-controller active-managed budget that defaults
