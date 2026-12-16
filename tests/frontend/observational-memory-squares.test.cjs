@@ -41,6 +41,30 @@ test('observational-memory info notifications become passive transcript entries'
   ]);
 });
 
+test('re-wraps a replaced UI notification surface on later lifecycle events', () => {
+  const published = [];
+  const extension = load(message => { published.push(message); return true; });
+  const handlers = new Map(), entries = [], notifications = [];
+  const pi = {
+    on(name, handler) { handlers.set(name, handler); },
+    appendEntry(customType, data) { entries.push({customType, data}); },
+  };
+  extension(pi);
+  const ctx = {ui: {notify(message, type) { notifications.push([message, type]); }}};
+  handlers.get('session_start')({}, ctx);
+
+  ctx.ui.notify = function replacement(message, type) { notifications.push([message, type]); };
+  handlers.get('tool_execution_start')({}, ctx);
+  ctx.ui.notify('Observational memory: 5 observations recorded', 'info');
+
+  assert.deepEqual(published, [{
+    label: '5 observations recorded',
+    text: 'Observational memory: 5 observations recorded',
+  }]);
+  assert.deepEqual(entries, []);
+  assert.deepEqual(notifications, []);
+});
+
 test('observational-memory info joins an active compact strip instead of appending a row', () => {
   const published = [];
   const extension = load(message => { published.push(message); return true; });

@@ -9,7 +9,7 @@ const crypto = require('node:crypto');
 const extensionPath = path.join(__dirname, '../../src/swarm/extensions/thinking-context-pruner.js');
 const source = fs.readFileSync(extensionPath, 'utf8');
 
-function load(env = {}) {
+function load(env = {}, publish = () => false) {
   const handlers = new Map(), commands = new Map(), renderers = new Map(), entries = [], notifications = [];
   const context = vm.createContext({
     process: {env: {...env}},
@@ -26,6 +26,7 @@ function load(env = {}) {
           wrapTextWithAnsi: text => String(text).split('\n'),
         };
       }
+      if (name === './passive-square-bus.js') return {publishPassiveSquare: publish};
       if (name === './passive-square.js') {
         class PassiveSquareComponent {
           constructor(label, text, theme) { Object.assign(this, {label, text, theme, expanded: false, labelWidth: 0}); }
@@ -117,6 +118,40 @@ test('strip-signatures option removes the opaque signature payload too', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(result.message.content)), []);
 });
 
+test('new retained thinking joins the active compact sequence without a detached row', () => {
+  const published = [];
+  const h = load({}, message => { published.push(message); return true; });
+  const renderer = h.renderers.get('swarm.thinking-context-pruner.thinking');
+  const entry = {
+    id: 'new-thinking',
+    type: 'custom',
+    customType: 'swarm.thinking-context-pruner.thinking',
+    data: {provider: 'test', model: 'model', text: '**Clarifying intent**\n\nFull reasoning'},
+  };
+  assert.equal(renderer(entry, {expanded: false}, {}), undefined);
+  assert.deepEqual(JSON.parse(JSON.stringify(published)), [{label: 'Clarifying', text: '**Clarifying intent**\n\nFull reasoning'}]);
+  assert.equal(renderer(entry, {expanded: false}, {}), undefined, 'renderer rebuild does not duplicate or detach it');
+});
+
+test('restored retained thinking stays a standalone faded square', () => {
+  const h = load();
+  const entry = {
+    id: 'restored-thinking',
+    type: 'custom',
+    customType: 'swarm.thinking-context-pruner.thinking',
+    data: {provider: 'test', model: 'model', text: 'Considering the complete reasoning text'},
+  };
+  h.branch.push(entry);
+  h.handlers.get('session_start')({type: 'session_start'}, h.ctx);
+  const renderer = h.renderers.get('swarm.thinking-context-pruner.thinking');
+  const theme = {
+    bg(name, text) { return `<${name}>${text}</${name}>`; },
+    fg(name, text) { return `<${name}>${text}</${name}>`; },
+  };
+  const square = renderer(entry, {expanded: false}, theme);
+  assert.deepEqual(square.render(80), ['<customMessageBg><dim> Considering </dim></customMessageBg>']);
+});
+
 test('retained thinking renders as a faded first-word square with full text only when expanded', () => {
   const h = load();
   const renderer = h.renderers.get('swarm.thinking-context-pruner.thinking');
@@ -138,6 +173,7 @@ test('commands restore from branch and render retained copy as non-context custo
   assert.equal(h.entries.at(-1).customType, 'swarm.thinking-context-pruner.config');
   h.branch.push(h.entries.at(-1));
   const fresh = load();
+  fresh.entries.length = 0;
   fresh.branch.push(...h.branch);
   fresh.handlers.get('session_start')({type: 'session_start'}, fresh.ctx);
   const result = fresh.handlers.get('message_end')({type: 'message_end', message: assistant([thinking('do not copy')])}, fresh.ctx);

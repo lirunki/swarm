@@ -5,6 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { PassiveSquareComponent } = require("./passive-square.js");
+const { publishPassiveSquare } = require("./passive-square-bus.js");
 
 const EXTENSION_ID = "swarm.thinking-context-pruner";
 const THINKING_ENTRY = `${EXTENSION_ID}.thinking`;
@@ -147,9 +148,15 @@ function extension(pi) {
     );
   }
 
+  const restoredThinkingIds = new Set();
+  const publishedThinkingIds = new Set();
+
   pi.on("session_start", (_event, ctx) => {
     loadConfig(ctx);
     restoreState(ctx);
+    for (const entry of branchEntries(ctx)) {
+      if (thinkingEntryData(entry) && entry.id) restoredThinkingIds.add(String(entry.id));
+    }
   });
 
   pi.on("message_end", (event, ctx) => {
@@ -187,6 +194,12 @@ function extension(pi) {
     const data = thinkingEntryData(entry);
     if (!data) return undefined;
     const first = data.text.trim().match(/[\p{L}\p{N}_-]+/u)?.[0] || "thinking";
+    const entryId = String(entry.id || "").trim();
+    if (entryId && publishedThinkingIds.has(entryId)) return undefined;
+    if (entryId && !restoredThinkingIds.has(entryId) && publishPassiveSquare({ label: first, text: data.text })) {
+      publishedThinkingIds.add(entryId);
+      return undefined;
+    }
     return new PassiveSquareComponent(first, data.text, theme);
   });
 
