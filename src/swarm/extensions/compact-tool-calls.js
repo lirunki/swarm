@@ -45,9 +45,16 @@ function resultText(result) {
 }
 
 function detailText(call) {
-  if (call.kind === "thinking" || call.kind === "passive") {
-    const content = String((call.kind === "thinking" ? call.thinking : call.text) || "").trim();
-    const text = content || (call.status === "running" ? "Thinking…" : "No message text was available.");
+  if (call.kind === "thinking" || call.kind === "passive" || call.kind === "subagent") {
+    const content = String(
+      (call.kind === "thinking" ? call.thinking : call.kind === "passive" ? call.text : call.detail) || "",
+    ).trim();
+    const fallback = call.kind === "thinking" && call.status === "running"
+      ? "Thinking…"
+      : call.kind === "subagent" && call.status === "running"
+        ? "Subagent is still running…"
+        : "No message text was available.";
+    const text = content || fallback;
     if (text.length <= MAX_DETAIL_CHARS) return text;
     return `${text.slice(0, MAX_DETAIL_CHARS)}\n… truncated`;
   }
@@ -83,6 +90,83 @@ function firstWord(text, fallback = "message") {
   return match ? match[0] : fallback;
 }
 
+function subagentDetail(progress, result) {
+  const lines = [];
+  const agent = String((result && result.agent) || (progress && progress.agent) || "subagent");
+  const task = String((result && result.task) || (progress && progress.task) || "").trim();
+  lines.push(task ? `${agent}: ${task}` : agent);
+  const error = String((result && result.error) || (progress && progress.error) || "").trim();
+  const output = String((result && result.finalOutput) || (progress && progress.output) || "").trim();
+  if (error) lines.push(error);
+  else if (output) lines.push(output);
+  const duration = Number((result && result.progressSummary && result.progressSummary.durationMs) || (progress && progress.durationMs));
+  const tokens = Number((result && result.progressSummary && result.progressSummary.tokens) || (progress && progress.tokens));
+  const stats = [];
+  if (Number.isFinite(duration) && duration >= 0) stats.push(`${Math.round(duration / 1000)}s`);
+  if (Number.isFinite(tokens) && tokens >= 0) stats.push(`${tokens} tokens`);
+  if (stats.length) lines.push(stats.join(" · "));
+  return lines.filter(Boolean).join("\n");
+}
+
+function updateSubagents(call, result) {
+  if (!call || call.toolName !== "subagent" || !result || !result.details) return false;
+  const details = result.details;
+  const progress = Array.isArray(details.progress) ? details.progress : [];
+  const results = Array.isArray(details.results) ? details.results : [];
+  const count = Math.max(progress.length, results.length);
+  if (!count) return false;
+  if (!Array.isArray(call.subagents)) call.subagents = [];
+  for (let index = 0; index < count; index += 1) {
+    const itemProgress = progress[index];
+    const itemResult = results[index];
+    const existing = call.subagents[index] || {};
+    const agent = String(
+      (itemResult && itemResult.agent) || (itemProgress && itemProgress.agent) || existing.agent || `subagent ${index + 1}`,
+    );
+    const failed = Boolean(
+      (itemResult && itemResult.error) ||
+      (itemProgress && itemProgress.status === "failed"),
+    );
+    const completed = Boolean(
+      itemResult ||
+      (itemProgress && itemProgress.status && itemProgress.status !== "running"),
+    );
+    Object.assign(existing, {
+      kind: "subagent",
+      id: `${call.toolCallId}:${index}`,
+      label: agent,
+      agent,
+      progress: itemProgress || existing.progress,
+      result: itemResult || existing.result,
+      status: failed ? "error" : completed ? "success" : "running",
+      detail: subagentDetail(itemProgress || existing.progress, itemResult || existing.result),
+    });
+    call.subagents[index] = existing;
+  }
+  return true;
+}
+
+function subagentProgressItems(child) {
+  const progress = child && child.progress;
+  const items = [{ kind: "passive", label: child.agent || "subagent", text: child.detail, status: "running" }];
+  const tools = progress && Array.isArray(progress.toolCalls) ? progress.toolCalls : [];
+  for (let index = 0; index < tools.length; index += 1) {
+    const tool = tools[index] || {};
+    const running = progress.currentTool && index === tools.length - 1 && tool.name === progress.currentTool;
+    items.push({
+      kind: "tool",
+      toolName: tool.name || "tool",
+      status: running ? "running" : tool.error ? "error" : "success",
+      result: { content: [{ type: "text", text: tool.argsPreview || "" }] },
+    });
+  }
+  if (progress && progress.currentTool && !tools.length) {
+    items.push({ kind: "tool", toolName: progress.currentTool, status: "running" });
+  }
+  if (items.length === 1) items.push({ kind: "tool", toolName: "starting", status: "running" });
+  return items;
+}
+
 function catchAllEntryRenderer(entry, _options, theme) {
   const text = entryText(entry && entry.data);
   const label = firstWord(text, firstWord(entry && entry.customType, "message"));
@@ -104,14 +188,25 @@ class CompactToolCallsComponent {
     this.hitboxes = [];
     if (!this.state.enabled || !calls.length || width < 3) return [];
 
+    const mainCalls = calls.flatMap(call => {
+      if (call.toolName !== "subagent" || !Array.isArray(call.subagents) || !call.subagents.length) return [call];
+      return call.subagents.filter(child => child.status !== "running");
+    });
+    const runningSubagents = calls.flatMap(call =>
+      call.toolName === "subagent" && Array.isArray(call.subagents)
+        ? call.subagents.filter(child => child.status === "running")
+        : [],
+    );
     const lines = [];
     let line = "";
     let used = 0;
     let row = 0;
-    for (let index = 0; index < calls.length; index += 1) {
-      const call = calls[index];
+    for (let index = 0; index < mainCalls.length; index += 1) {
+      const call = mainCalls[index];
       const fullLabel = String(
-        call.kind === "thinking" ? "thinking" : call.kind === "passive" ? call.label || "message" : call.toolName || "tool",
+        call.kind === "thinking" ? "thinking" : call.kind === "passive" || call.kind === "subagent"
+          ? call.label || "message"
+          : call.toolName || "tool",
       );
       let label = truncateToWidth(fullLabel, Math.max(1, width - 2), "");
       let plain = ` ${label} `;
@@ -135,11 +230,35 @@ class CompactToolCallsComponent {
       const start = used;
       line += this.theme.bg(statusBackground(call), plain);
       used += boxWidth;
-      this.hitboxes.push({ start, end: used, row, index });
+      this.hitboxes.push({ start, end: used, row, call });
     }
     if (line) lines.push(line);
 
-    const selected = calls[this.state.selectedIndex];
+    for (const child of runningSubagents) {
+      row = lines.length;
+      line = "";
+      used = 0;
+      for (const item of subagentProgressItems(child)) {
+        const fullLabel = String(item.kind === "passive" ? item.label : item.toolName || "tool");
+        const label = truncateToWidth(fullLabel, Math.max(1, width - used - 2), "");
+        const plain = ` ${label} `;
+        const boxWidth = visibleWidth(plain);
+        if (used && used + 1 + boxWidth > width) {
+          lines.push(line);
+          row = lines.length;
+          line = "";
+          used = 0;
+        }
+        if (used) { line += " "; used += 1; }
+        const start = used;
+        line += this.theme.bg(statusBackground(item), plain);
+        used += boxWidth;
+        this.hitboxes.push({ start, end: used, row, call: item.kind === "passive" ? child : item });
+      }
+      if (line) lines.push(line);
+    }
+
+    const selected = this.state.selectedCall;
     if (!selected) return lines;
     const detail = detailText(selected);
     if (!detail) return lines;
@@ -150,7 +269,7 @@ class CompactToolCallsComponent {
     if (!this.state.enabled || event.type !== "click" || event.button !== "left") return undefined;
     const hit = this.hitboxes.find(box => event.y === box.row && event.x >= box.start && event.x < box.end);
     if (!hit) return undefined;
-    this.state.selectedIndex = this.state.selectedIndex === hit.index ? -1 : hit.index;
+    this.state.selectedCall = this.state.selectedCall === hit.call ? undefined : hit.call;
     this.requestRender();
     return { handled: true, render: true };
   }
@@ -160,7 +279,7 @@ function extension(pi) {
   let state = {
     enabled: true,
     calls: [],
-    selectedIndex: -1,
+    selectedCall: undefined,
     firstToolCallId: undefined,
   };
   const batchesByFirstToolCallId = new Map();
@@ -240,7 +359,7 @@ function extension(pi) {
     state = {
       enabled: state.enabled,
       calls: [],
-      selectedIndex: -1,
+      selectedCall: undefined,
       firstToolCallId: undefined,
     };
     firstRowInvalidate = undefined;
@@ -343,6 +462,7 @@ function extension(pi) {
     if (!call) return;
     call.args = event.args;
     call.partialResult = event.partialResult;
+    updateSubagents(call, event.partialResult);
     redrawFirstRow();
   });
 
@@ -352,6 +472,7 @@ function extension(pi) {
     if (!call) return;
     call.result = event.result;
     call.partialResult = undefined;
+    updateSubagents(call, event.result);
     call.status = event.isError ? "error" : "success";
     redrawFirstRow();
   });

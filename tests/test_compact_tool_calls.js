@@ -61,11 +61,14 @@ const theme = {
 function start(h, id, name, args = {}) {
   h.get("tool_execution_start")({ toolCallId: id, toolName: name, args });
 }
-function end(h, id, name, isError = false) {
+function update(h, id, name, partialResult) {
+  h.get("tool_execution_update")({ toolCallId: id, toolName: name, args: {}, partialResult });
+}
+function end(h, id, name, isError = false, result) {
   h.get("tool_execution_end")({
     toolCallId: id,
     toolName: name,
-    result: { content: [{ type: "text", text: `${name} output` }] },
+    result: result || { content: [{ type: "text", text: `${name} output` }] },
     isError,
   });
 }
@@ -231,6 +234,106 @@ test("keeps one sequence across assistant messages and resets after a user messa
   assert.equal(
     renderers.renderCall({}, theme, { toolCallId: "one", invalidate() {} }).render(80)[0],
     "<toolErrorBg> edit </toolErrorBg> <toolPendingBg> write </toolPendingBg>",
+  );
+});
+
+test("shows one live sequence per Archimedes subagent then collapses each into the main row", () => {
+  const { handlers, toolRenderers } = harness();
+  start(handlers, "agents", "subagent");
+  const renderers = toolRenderers[0]("subagent", () => ({}));
+  let invalidations = 0;
+  const row = renderers.renderCall({}, theme, { toolCallId: "agents", invalidate() { invalidations += 1; } });
+
+  update(handlers, "agents", "subagent", {
+    details: {
+      mode: "parallel",
+      results: [],
+      progress: [
+        {
+          agent: "reviewer", task: "Review changes", status: "running", currentTool: "read",
+          toolCalls: [{ name: "read", argsPreview: "src/a.js", error: false }], output: "Reviewing.",
+          durationMs: 2000, tokens: 100,
+        },
+        {
+          agent: "tester", task: "Run tests", status: "running", currentTool: "bash",
+          toolCalls: [{ name: "bash", argsPreview: "npm test", error: false }], output: "Testing.",
+          durationMs: 3000, tokens: 120,
+        },
+      ],
+    },
+  });
+  assert.deepEqual(row.render(80), [
+    "<customMessageBg> reviewer </customMessageBg> <toolPendingBg> read </toolPendingBg>",
+    "<customMessageBg> tester </customMessageBg> <toolPendingBg> bash </toolPendingBg>",
+  ]);
+
+  update(handlers, "agents", "subagent", {
+    details: {
+      mode: "parallel",
+      results: [],
+      progress: [
+        {
+          agent: "reviewer", task: "Review changes", status: "completed", currentTool: undefined,
+          toolCalls: [{ name: "read", argsPreview: "src/a.js", error: false }], output: "No issues.",
+          durationMs: 4000, tokens: 180,
+        },
+        {
+          agent: "tester", task: "Run tests", status: "running", currentTool: "bash",
+          toolCalls: [{ name: "bash", argsPreview: "npm test", error: false }], output: "Testing.",
+          durationMs: 5000, tokens: 220,
+        },
+      ],
+    },
+  });
+  assert.deepEqual(row.render(80), [
+    "<toolSuccessBg> reviewer </toolSuccessBg>",
+    "<customMessageBg> tester </customMessageBg> <toolPendingBg> bash </toolPendingBg>",
+  ]);
+
+  end(handlers, "agents", "subagent", false, {
+    content: [{ type: "text", text: "parallel results" }],
+    details: {
+      mode: "parallel",
+      results: [
+        { agent: "reviewer", task: "Review changes", exitCode: 0, finalOutput: "No issues.", progressSummary: { durationMs: 4000, tokens: 180 } },
+        { agent: "tester", task: "Run tests", exitCode: 1, error: "Tests failed.", progressSummary: { durationMs: 6000, tokens: 250 } },
+      ],
+      progress: [
+        { agent: "reviewer", task: "Review changes", status: "completed", output: "No issues." },
+        { agent: "tester", task: "Run tests", status: "failed", error: "Tests failed." },
+      ],
+    },
+  });
+  assert.equal(
+    row.render(80)[0],
+    "<toolSuccessBg> reviewer </toolSuccessBg> <toolErrorBg> tester </toolErrorBg>",
+  );
+  row.handleMouse({ type: "click", button: "left", x: 14, y: 0 });
+  assert.match(row.render(80).slice(1).join("\n"), /Tests failed\./);
+  assert.ok(invalidations >= 1);
+});
+
+test("keeps completed subagent squares isolated from later user batches", () => {
+  const { handlers, toolRenderers } = harness();
+  start(handlers, "agents", "subagent");
+  const renderers = toolRenderers[0]("subagent", () => ({}));
+  const oldRow = renderers.renderCall({}, theme, { toolCallId: "agents", invalidate() {} });
+  end(handlers, "agents", "subagent", false, {
+    content: [],
+    details: {
+      mode: "single",
+      results: [{ agent: "reviewer", task: "Review", exitCode: 0, finalOutput: "Done" }],
+      progress: [{ agent: "reviewer", task: "Review", status: "completed", output: "Done" }],
+    },
+  });
+  assert.equal(oldRow.render(80)[0], "<toolSuccessBg> reviewer </toolSuccessBg>");
+
+  handlers.get("message_start")({ message: { role: "user" } });
+  start(handlers, "next", "read");
+  assert.equal(oldRow.render(80)[0], "<toolSuccessBg> reviewer </toolSuccessBg>");
+  assert.equal(
+    renderers.renderCall({}, theme, { toolCallId: "next", invalidate() {} }).render(80)[0],
+    "<toolPendingBg> read </toolPendingBg>",
   );
 });
 
