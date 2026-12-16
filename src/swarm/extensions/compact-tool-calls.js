@@ -6,7 +6,7 @@ const {
   wrapTextWithAnsi,
 } = require("@earendil-works/pi-tui");
 const { PassiveSquareComponent } = require("./passive-square.js");
-const { setPassiveSquareSink } = require("./passive-square-bus.js");
+const { publishPassiveSquare, setPassiveSquareSink } = require("./passive-square-bus.js");
 
 class HiddenToolComponent {
   render() { return []; }
@@ -168,12 +168,26 @@ function extension(pi) {
   let firstRowInvalidate;
   let redrawScheduled = false;
   const catchAllEntryTypes = new Set();
+  const restoredEntryIds = new Set();
+  const publishedEntryIds = new Set();
+
+  function renderCatchAllEntry(entry, options, theme) {
+    const entryId = String(entry && entry.id || "").trim();
+    const text = entryText(entry && entry.data);
+    const label = firstWord(text, firstWord(entry && entry.customType, "message"));
+    if (entryId && publishedEntryIds.has(entryId)) return undefined;
+    if (entryId && !restoredEntryIds.has(entryId) && publishPassiveSquare({ label, text })) {
+      publishedEntryIds.add(entryId);
+      return undefined;
+    }
+    return catchAllEntryRenderer(entry, options, theme);
+  }
 
   function registerCatchAllEntryType(customType) {
     const type = String(customType || "").trim();
     if (!type || catchAllEntryTypes.has(type)) return;
     catchAllEntryTypes.add(type);
-    pi.registerEntryRenderer(type, catchAllEntryRenderer);
+    pi.registerEntryRenderer(type, renderCatchAllEntry);
   }
 
   // Passive transcript entries are separate from ask/select/editor interactions.
@@ -191,6 +205,7 @@ function extension(pi) {
       : [];
     for (const entry of branch || []) {
       if (entry && entry.type === "custom" && entryText(entry.data)) {
+        if (entry.id) restoredEntryIds.add(String(entry.id));
         registerCatchAllEntryType(entry.customType);
       }
     }

@@ -252,6 +252,46 @@ test("slash command disables compact rendering and delegates new rows", async ()
   assert.match(notifications.at(-1)[0], /enabled/);
 });
 
+test("new memory entries join the active compact row without a separate entry row", async () => {
+  const { handlers, toolRenderers, entryRenderers } = harness();
+  start(handlers, "one", "read");
+  const renderers = toolRenderers[0]("read", () => ({}));
+  const row = renderers.renderCall({}, theme, { toolCallId: "one", invalidate() {} });
+  const renderer = entryRenderers.get("om.observations.recorded");
+  const entry = {
+    id: "memory-one",
+    customType: "om.observations.recorded",
+    data: { observations: [{ content: "Recorded a durable memory comment." }] },
+  };
+
+  assert.equal(renderer(entry, { expanded: false }, theme), undefined);
+  await Promise.resolve();
+  assert.equal(
+    row.render(80)[0],
+    "<toolPendingBg> read </toolPendingBg> <customMessageBg> Recorded </customMessageBg>",
+  );
+  assert.equal(renderer(entry, { expanded: false }, theme), undefined);
+});
+
+test("restored memory entries remain standalone squares instead of mutating the latest row", () => {
+  const { handlers, toolRenderers, entryRenderers } = harness();
+  const entry = {
+    id: "restored-memory",
+    type: "custom",
+    customType: "om.observations.recorded",
+    data: { observations: [{ content: "Historical memory comment." }] },
+  };
+  handlers.get("session_start")({}, { sessionManager: { getBranch: () => [entry] } });
+  start(handlers, "one", "read");
+  const renderers = toolRenderers[0]("read", () => ({}));
+  const row = renderers.renderCall({}, theme, { toolCallId: "one", invalidate() {} });
+  const square = entryRenderers.get("om.observations.recorded")(entry, { expanded: false }, theme);
+
+  assert.ok(square);
+  assert.deepEqual(square.render(80), ["<customMessageBg><dim> Historical </dim></customMessageBg>"]);
+  assert.equal(row.render(80)[0], "<toolPendingBg> read </toolPendingBg>");
+});
+
 test("renders passive custom entries as faded first-word catch-all squares", () => {
   const { entryRenderers } = harness();
   const renderer = entryRenderers.get("om.observations.recorded");
