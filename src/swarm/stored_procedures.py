@@ -170,6 +170,22 @@ class StoredProcedures:
                 "TEMP": directory,
                 "LANG": "C.UTF-8",
             }
+            if mode == "strict":
+                # Strict mode executes a destination-published procedure, so it may use
+                # that controller user's existing CLI profile (for example gh auth).
+                # Transfer mode remains isolated because its source came from another
+                # backend. Never inherit the general environment or token variables.
+                for name in (
+                    "HOME",
+                    "USERPROFILE",
+                    "XDG_CONFIG_HOME",
+                    "GH_CONFIG_DIR",
+                    "APPDATA",
+                    "LOCALAPPDATA",
+                ):
+                    value = os.environ.get(name)
+                    if value:
+                        env[name] = value
             stdout_path, stderr_path = Path(directory) / "stdout", Path(directory) / "stderr"
             timed_out = output_limit_exceeded = False
             with stdout_path.open("wb") as stdout_stream, stderr_path.open("wb") as stderr_stream:

@@ -103,6 +103,53 @@ def test_execution_environment_excludes_controller_secrets(tmp_path, monkeypatch
     assert result["stdout"] == "absent\n"
 
 
+def test_strict_execution_preserves_user_cli_profile_without_secret_environment(
+    tmp_path, monkeypatch
+):
+    profile = tmp_path / "user-home"
+    config = tmp_path / "xdg-config"
+    profile.mkdir()
+    config.mkdir()
+    monkeypatch.setenv("HOME", str(profile))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    monkeypatch.setenv("GH_TOKEN", "must-not-leak")
+    library = tmp_path / "stored_procedures"
+    library.mkdir()
+    source = (
+        "import os\n"
+        "print(os.environ.get('HOME', 'missing'))\n"
+        "print(os.environ.get('XDG_CONFIG_HOME', 'missing'))\n"
+        "print(os.environ.get('GH_TOKEN', 'absent'))\n"
+        "print(os.environ.get('TMPDIR', 'missing'))\n"
+    )
+    (library / "profile.py").write_text(source)
+    (library / "stored_procedures.md").write_text(
+        "- [Profile](profile.py) — Checks strict profile access.\n"
+    )
+    procedures = StoredProcedures(tmp_path)
+    source_hash = hashlib.sha256(source.encode()).hexdigest()
+    strict = procedures.execute(
+        "profile.py", {"mode": "strict", "source_sha256": source_hash, "arguments": []}
+    )
+    lines = strict["stdout"].splitlines()
+    assert lines[:3] == [str(profile), str(config), "absent"]
+    assert lines[3].startswith(str(tmp_path / "procedure-runs"))
+
+    transferred = procedures.execute(
+        "profile.py",
+        {
+            "mode": "transfer",
+            "source_sha256": source_hash,
+            "source": source,
+            "arguments": [],
+        },
+    )
+    transferred_lines = transferred["stdout"].splitlines()
+    assert transferred_lines[0].startswith(str(tmp_path / "procedure-runs"))
+    assert transferred_lines[1:3] == ["missing", "absent"]
+    assert transferred_lines[3].startswith(str(tmp_path / "procedure-runs"))
+
+
 def test_execute_api_rejects_hash_drift(tmp_path):
     app = create_app(tmp_path, recover=False, allowed_hosts=["testserver"])
     library = tmp_path / "stored_procedures"
