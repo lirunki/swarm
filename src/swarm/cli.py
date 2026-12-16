@@ -423,10 +423,44 @@ def run_procedure_command(args: argparse.Namespace) -> dict:
         args.api_url, token_file=local_path(args.home) / "api-auth" / "client.token"
     )
 
-    def path(backend: str, suffix: str) -> str:
+    federation_nodes: list[dict] | None = None
+
+    def resolve_backend(backend: str) -> str:
+        nonlocal federation_nodes
         if backend == "local":
+            return backend
+        if federation_nodes is None:
+            result = client.request(
+                "GET", "/api/federation/nodes", operation="procedure backend discovery"
+            )
+            federation_nodes = [
+                item
+                for item in result.get("nodes", [])
+                if isinstance(item, dict)
+                and isinstance(item.get("id"), str)
+                and isinstance(item.get("name"), str)
+                and item.get("online") is True
+            ]
+        exact_ids = [item["id"] for item in federation_nodes if item["id"] == backend]
+        if exact_ids:
+            return exact_ids[0]
+        exact_names = [item["id"] for item in federation_nodes if item["name"] == backend]
+        if len(exact_names) == 1:
+            return exact_names[0]
+        folded_names = [
+            item["id"] for item in federation_nodes if item["name"].casefold() == backend.casefold()
+        ]
+        if len(folded_names) == 1:
+            return folded_names[0]
+        if len(exact_names) > 1 or len(folded_names) > 1:
+            raise ValueError(f"federated backend name is ambiguous: {backend}")
+        raise ValueError(f"online federated backend was not found: {backend}")
+
+    def path(backend: str, suffix: str) -> str:
+        resolved = resolve_backend(backend)
+        if resolved == "local":
             return suffix
-        return f"/api/federation/{quote(backend, safe='')}/proxy{suffix}"
+        return f"/api/federation/{quote(resolved, safe='')}/proxy{suffix}"
 
     if args.procedure_command == "list":
         query = urlencode({"q": args.query}) if args.query else ""

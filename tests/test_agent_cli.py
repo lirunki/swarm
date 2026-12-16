@@ -166,6 +166,108 @@ def test_agent_commands_use_only_http(arguments, method, suffix, body, monkeypat
     assert timeout == DEFAULT_TIMEOUT
 
 
+def test_procedure_resolves_unique_online_backend_name(monkeypatch, capsys):
+    monkeypatch.delenv("SWARM_API_URL", raising=False)
+    opener = install_opener(
+        monkeypatch,
+        [
+            Response(
+                {
+                    "enabled": True,
+                    "relay_online": True,
+                    "nodes": [
+                        {
+                            "id": "swarm-cydonia",
+                            "name": "cydonia",
+                            "online": True,
+                            "capabilities": {"remote_procedures": True},
+                        }
+                    ],
+                }
+            ),
+            Response({"procedures": []}),
+        ],
+    )
+
+    main(["procedure", "list", "--backend", "cydonia"])
+
+    assert json.loads(capsys.readouterr().out) == {"procedures": []}
+    assert decoded_call(opener, 0)[:2] == (
+        "GET",
+        "http://127.0.0.1:8787/api/federation/nodes",
+    )
+    assert decoded_call(opener, 1)[:2] == (
+        "GET",
+        "http://127.0.0.1:8787/api/federation/swarm-cydonia/proxy/api/stored-procedures",
+    )
+
+
+def test_procedure_rejects_unknown_or_ambiguous_backend_names(monkeypatch, capsys):
+    monkeypatch.delenv("SWARM_API_URL", raising=False)
+    nodes = {
+        "enabled": True,
+        "relay_online": True,
+        "nodes": [
+            {"id": "peer-a", "name": "Cydonia", "online": True},
+            {"id": "peer-b", "name": "cydonia", "online": True},
+            {"id": "peer-offline", "name": "mars", "online": False},
+        ],
+    }
+    opener = install_opener(monkeypatch, [Response(nodes), Response(nodes)])
+
+    with pytest.raises(SystemExit):
+        main(["procedure", "list", "--backend", "CYDONIA"])
+    assert "ambiguous" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        main(["procedure", "list", "--backend", "mars"])
+    assert "online federated backend was not found" in capsys.readouterr().err
+    assert len(opener.calls) == 2
+
+
+def test_procedure_run_resolves_source_and_destination_names_once(monkeypatch, capsys):
+    monkeypatch.delenv("SWARM_API_URL", raising=False)
+    opener = install_opener(
+        monkeypatch,
+        [
+            Response(
+                {
+                    "enabled": True,
+                    "relay_online": True,
+                    "nodes": [
+                        {"id": "swarm-source", "name": "source", "online": True},
+                        {"id": "swarm-destination", "name": "destination", "online": True},
+                    ],
+                }
+            ),
+            Response({"script": "inventory.py", "source": "print('ok')", "sha256": "a" * 64}),
+            Response({"status": "completed", "exit_code": 0, "stdout": "ok\n", "stderr": ""}),
+        ],
+    )
+
+    main(
+        [
+            "procedure",
+            "run",
+            "inventory.py",
+            "--backend",
+            "destination",
+            "--source-backend",
+            "source",
+            "--mode",
+            "transfer",
+        ]
+    )
+
+    assert json.loads(capsys.readouterr().out)["status"] == "completed"
+    assert len(opener.calls) == 3
+    assert "/swarm-source/proxy/api/stored-procedures/inventory.py" in decoded_call(opener, 1)[1]
+    method, url, body, _ = decoded_call(opener, 2)
+    assert method == "POST"
+    assert "/swarm-destination/proxy/api/stored-procedures/inventory.py/execute" in url
+    assert body["mode"] == "transfer"
+    assert body["source"] == "print('ok')"
+
+
 def test_orchestration_requires_parent_and_absolute_paths(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("SWARM_AGENT_ID", raising=False)
     with pytest.raises(SystemExit):
