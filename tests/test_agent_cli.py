@@ -224,6 +224,46 @@ def test_procedure_rejects_unknown_or_ambiguous_backend_names(monkeypatch, capsy
     assert len(opener.calls) == 2
 
 
+def test_procedure_cli_preserves_opaque_leading_dash_arguments(monkeypatch, capsys):
+    monkeypatch.delenv("SWARM_API_URL", raising=False)
+    opener = install_opener(
+        monkeypatch,
+        [
+            Response({"script": "token.sh", "source": "#!/bin/sh", "sha256": "a" * 64}),
+            Response({"status": "completed", "exit_code": 0, "stdout": "", "stderr": ""}),
+        ],
+    )
+
+    main(
+        [
+            "procedure",
+            "run",
+            "token.sh",
+            "--backend",
+            "local",
+            "--mode",
+            "strict",
+            "--argument=--output",
+            "--argument=/tmp/file with spaces",
+            "--argument=--hostname",
+            "--argument=microsoft.ghe.com",
+            "--argument=--verify-repo",
+            "--argument=bic/lobster",
+        ]
+    )
+
+    assert json.loads(capsys.readouterr().out)["status"] == "completed"
+    _, _, body, _ = decoded_call(opener, 1)
+    assert body["arguments"] == [
+        "--output",
+        "/tmp/file with spaces",
+        "--hostname",
+        "microsoft.ghe.com",
+        "--verify-repo",
+        "bic/lobster",
+    ]
+
+
 def test_procedure_run_resolves_source_and_destination_names_once(monkeypatch, capsys):
     monkeypatch.delenv("SWARM_API_URL", raising=False)
     opener = install_opener(

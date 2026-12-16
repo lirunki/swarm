@@ -35,10 +35,12 @@ test('swarm_procedure lists and runs transferred definitions through CLI', async
   assert.deepEqual(calls[0].args, ['-m','swarm','procedure','list','--backend','peer/a','--query','csv']);
   await tool.execute('two', {
     action: 'run', script: 'inventory.py', backend: 'local', source_backend: 'peer/a',
-    mode: 'transfer', timeout_seconds: 45, arguments: ['input.csv'],
+    mode: 'transfer', timeout_seconds: 45,
+    arguments: ['--output', '/tmp/file with spaces', '--hostname', 'microsoft.ghe.com', '--verify-repo', 'bic/lobster'],
   });
   assert.deepEqual(calls[1].args, [
     '-m','swarm','procedure','run','inventory.py','--backend','local','--source-backend','peer/a',
-    '--mode','transfer','--timeout','45','--argument','input.csv',
+    '--mode','transfer','--timeout','45','--argument=--output','--argument=/tmp/file with spaces',
+    '--argument=--hostname','--argument=microsoft.ghe.com','--argument=--verify-repo','--argument=bic/lobster',
   ]);
 });

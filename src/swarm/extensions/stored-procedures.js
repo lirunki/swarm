@@ -33,7 +33,7 @@ module.exports = function storedProceduresExtension(pi) {
         if (params.source_backend) args.push("--source-backend", params.source_backend);
         args.push("--mode", params.mode || "strict");
         args.push("--timeout", String(params.timeout_seconds || 30));
-        for (const argument of params.arguments || []) args.push("--argument", argument);
+        for (const argument of params.arguments || []) args.push(`--argument=${argument}`);
       } else if (params.action === "show" && !params.script) {
         throw new Error("script is required for show");
       }
