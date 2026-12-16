@@ -7,8 +7,8 @@
   <title>Swarm · Agent workspace</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath fill='%23ff9854' d='m20 2 16 9v18L20 38 4 29V11z'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/vendor/xterm.css">
-  <link rel="stylesheet" href="/static/app.css?v=procedures-1">
-  <link rel="stylesheet" href="/static/stored-procedures.css?v=procedures-1">
+  <link rel="stylesheet" href="/static/app.css?v=procedures-2">
+  <link rel="stylesheet" href="/static/stored-procedures.css?v=procedures-2">
   <script defer src="/static/vendor/xterm.js"></script>
   <script defer src="/static/vendor/addon-fit.js"></script>
   <script defer src="/static/card-views.js?v=browser-unified-remove-1"></script>
@@ -20,12 +20,12 @@
   <script defer src="/static/dashboard-controls.js?v=browser-unified-remove-1"></script>
   <script defer src="/static/terminal-keys.js?v=browser-unified-remove-1"></script>
   <script defer src="/static/agent-files.js?v=browser-unified-remove-1"></script>
-  <script defer src="/static/agent-messages.js?v=browser-unified-remove-1"></script>
+  <script defer src="/static/agent-messages.js?v=procedures-2"></script>
   <script defer src="/static/agent-broadcast.js?v=browser-unified-remove-1"></script>
   <script defer src="/static/auth.js?v=browser-unified-remove-1"></script>
   <script defer src="/static/fleet-control.js?v=browser-unified-remove-1"></script>
   <script defer src="/static/system-notifications.js?v=browser-unified-remove-1"></script>
-  <script defer src="/static/notifications.js?v=browser-unified-remove-1"></script>
+  <script defer src="/static/notifications.js?v=procedures-2"></script>
   <script defer src="/static/agent-groups.js?v=browser-unified-remove-1"></script>
   <script defer src="/static/grouping-mode.js?v=browser-unified-remove-1"></script>
   <script defer src="/static/agent-search.js?v=browser-unified-remove-1"></script>
@@ -38,8 +38,8 @@
   <script defer src="/static/agent-archives.js?v=tasks-1"></script>
   <script defer src="/static/bulk-agent-archive.js?v=tasks-4"></script>
   <script defer src="/static/tasks.js?v=tasks-3"></script>
-  <script defer src="/static/stored-procedures.js?v=procedures-1"></script>
-  <script defer src="/static/app.js?v=procedures-1"></script>
+  <script defer src="/static/stored-procedures.js?v=procedures-2"></script>
+  <script defer src="/static/app.js?v=procedures-2"></script>
 </head>
 <body>
   <aside id="auth-required" class="auth-required" role="status" hidden>
@@ -335,6 +335,11 @@
   <dialog id="stored-procedures-dialog" class="wide-dialog" aria-labelledby="stored-procedures-title">
     <header class="dialog-head"><h2 id="stored-procedures-title">Stored procedures</h2><button type="button" class="icon-button" data-close aria-label="Close stored procedures">×</button></header>
     <p class="hint">Read-only view of scripts published by agents on the selected Swarm. Nothing is executed here.</p>
+    <section id="stored-procedures-serving" class="procedure-serving" aria-labelledby="stored-procedures-serving-title">
+      <div><h3 id="stored-procedures-serving-title">Remote execution serving</h3><p class="hint">Allow authenticated trusted federated Swarms to query and execute this backend’s stored procedures. This is equivalent to <code>--allow-remote-procedures</code>.</p></div>
+      <label class="checkbox"><input id="stored-procedures-remote-enabled" type="checkbox">Allow remote procedure execution</label>
+      <p id="stored-procedures-serving-status" class="hint" role="status" aria-live="polite"></p>
+    </section>
     <label>Search<input id="stored-procedures-search" type="search" placeholder="Search procedures…"></label>
     <div id="stored-procedures-list" class="session-list" aria-label="Published procedures"></div>
     <p class="form-error" role="alert"></p>

@@ -68,6 +68,58 @@ def test_default_config_is_redacted_and_does_not_connect(tmp_path, fake):
         assert not (tmp_path / "relay-settings.json").exists()
 
 
+def test_remote_procedure_serving_is_durable_and_reconnects_capability(tmp_path, fake):
+    app = app_at(tmp_path)
+    with TestClient(app) as client:
+        initial = client.get("/api/stored-procedures/remote-serving")
+        assert initial.status_code == 200
+        assert initial.headers["cache-control"] == "no-store"
+        assert initial.json() == {"enabled": False, "relay_connected": False, "error": None}
+        client.post("/api/federation/connect", json=payload())
+        original = app.state.federation
+        response = client.post(
+            "/api/stored-procedures/remote-serving", json={"enabled": True}
+        )
+        assert response.status_code == 200
+        assert response.json()["enabled"] is True
+        assert original.closes == 1 and original.starts == 2
+        assert original.config.allow_remote_procedures is True
+        policy = tmp_path / "remote-procedure-serving.json"
+        assert json.loads(policy.read_text()) == {"version": 1, "enabled": True}
+        if os.name != "nt":
+            assert policy.stat().st_mode & 0o777 == 0o600
+        assert "allow_remote_procedures" not in json.loads(
+            (tmp_path / "relay-settings.json").read_text()
+        )
+    restarted = app_at(tmp_path)
+    with TestClient(restarted) as client:
+        assert client.get("/api/stored-procedures/remote-serving").json()["enabled"] is True
+        assert restarted.state.federation.config.allow_remote_procedures is True
+
+
+def test_saved_remote_procedure_policy_overrides_command_line_default(tmp_path, fake):
+    (tmp_path / "remote-procedure-serving.json").write_text(
+        json.dumps({"version": 1, "enabled": False}) + "\n"
+    )
+    initial = FederationConfig(
+        "wss://startup.example/v1/connect", "startup", "Startup", KEY,
+        "http://127.0.0.1:8787", allow_remote_procedures=True,
+    )
+    app = app_at(tmp_path, federation_config=initial)
+    with TestClient(app) as client:
+        assert client.get("/api/stored-procedures/remote-serving").json()["enabled"] is False
+        assert app.state.federation.config.allow_remote_procedures is False
+
+
+def test_remote_procedure_serving_rejects_non_boolean_and_is_not_federated(tmp_path, fake):
+    with TestClient(app_at(tmp_path)) as client:
+        assert client.post(
+            "/api/stored-procedures/remote-serving", json={"enabled": "true"}
+        ).status_code == 422
+    with pytest.raises(ValueError, match="forbidden"):
+        FederationClient._validate_remote_path("/api/stored-procedures/remote-serving")
+
+
 def test_connect_persists_protected_profile_without_returning_or_publishing_key(tmp_path, fake):
     app = app_at(tmp_path)
     with TestClient(app) as client:

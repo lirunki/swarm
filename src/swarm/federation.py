@@ -680,6 +680,7 @@ class FederationClient:
         if (
             not path.startswith("/api/")
             or path.startswith("/api/federation")
+            or path == "/api/stored-procedures/remote-serving"
             or "%" in path
             or ".." in path
             or "//" in path

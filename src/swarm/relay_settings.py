@@ -25,6 +25,11 @@ class RelayConnectRequest(BaseModel):
     relay_api_key: SecretStr | None = None
 
 
+class RemoteProcedureServingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
+
+
 class RelaySettings:
     def __init__(
         self,
@@ -35,9 +40,12 @@ class RelaySettings:
         access=None,
     ):
         self.path = store.home / "relay-settings.json"
+        self.remote_procedure_path = store.home / "remote-procedure-serving.json"
         self.local_api_url = initial.local_api_url if initial else local_api_url
         self.allow_remote_restart = bool(initial and initial.allow_remote_restart)
         self.allow_remote_procedures = bool(initial and initial.allow_remote_procedures)
+        self.remote_procedure_error: str | None = None
+        self._load_remote_procedure_policy()
         self.state_provider = state_provider
         self.access = access
         self.lock = asyncio.Lock()
@@ -78,6 +86,38 @@ class RelaySettings:
         config.validate()
         return config
 
+    def _load_remote_procedure_policy(self) -> None:
+        if not self.remote_procedure_path.exists() and not self.remote_procedure_path.is_symlink():
+            return
+        try:
+            path = self.remote_procedure_path
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("not a regular settings file")
+            if os.name != "nt" and path.stat().st_mode & 0o077:
+                raise ValueError("unsafe settings permissions")
+            if path.stat().st_size > 1024:
+                raise ValueError("oversized settings file")
+            value = json.loads(path.read_text(encoding="utf-8"))
+            if (
+                not isinstance(value, dict)
+                or set(value) != {"version", "enabled"}
+                or value.get("version") != 1
+                or type(value.get("enabled")) is not bool
+            ):
+                raise ValueError("invalid settings format")
+            self.allow_remote_procedures = value["enabled"]
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            self.allow_remote_procedures = False
+            self.remote_procedure_error = (
+                "Saved remote procedure setting could not be loaded; serving is disabled."
+            )
+
+    def _save_remote_procedure_policy(self, enabled: bool) -> None:
+        atomic_write(
+            self.remote_procedure_path,
+            json.dumps({"version": 1, "enabled": enabled}, separators=(",", ":")) + "\n",
+        )
+
     def _load(self) -> None:
         if not self.path.exists() and not self.path.is_symlink():
             return
@@ -112,7 +152,8 @@ class RelaySettings:
 
     def _save(self, config: FederationConfig, enabled: bool) -> None:
         data = asdict(config)
-        # Host API origin and restart capability are process policy, never browser-controlled.
+        # Host API origin and restart capability are process policy. Procedure
+        # serving is persisted separately so relay credentials remain independent.
         for key in ("local_api_url", "allow_remote_restart", "allow_remote_procedures"):
             data.pop(key)
         atomic_write(
@@ -142,6 +183,30 @@ class RelaySettings:
             "status": state,
             "last_error": error,
         }
+
+    def remote_procedure_status(self) -> dict:
+        return {
+            "enabled": self.allow_remote_procedures,
+            "relay_connected": bool(self.enabled and self.client and self.client.ready),
+            "error": self.remote_procedure_error,
+        }
+
+    async def set_remote_procedures(self, enabled: bool) -> dict:
+        async with self.lock:
+            if enabled == self.allow_remote_procedures and self.remote_procedure_error is None:
+                return self.remote_procedure_status()
+            await asyncio.to_thread(self._save_remote_procedure_policy, enabled)
+            self.allow_remote_procedures = enabled
+            if self.client:
+                config = self._config(self.url, self.node_id, self.name, self._key)
+                should_start = self.enabled
+                await self.client.close()
+                self.client.config = config
+                self.client.last_error = None
+                if should_start:
+                    self.client.start()
+            self.remote_procedure_error = None
+            return self.remote_procedure_status()
 
     def start(self) -> None:
         if self.enabled and self.client:

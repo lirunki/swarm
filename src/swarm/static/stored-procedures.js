@@ -1,12 +1,50 @@
 'use strict';
 
 globalThis.SwarmStoredProcedures = class {
-  constructor({api, context, showDialog}) {
+  constructor({api, context, showDialog, isLocal = () => true}) {
     const $ = id => document.getElementById(id);
     const library = $('stored-procedures-dialog'), details = $('stored-procedure-dialog');
     const search = $('stored-procedures-search'), list = $('stored-procedures-list');
+    const serving = $('stored-procedures-serving'), remoteEnabled = $('stored-procedures-remote-enabled');
+    const servingStatus = $('stored-procedures-serving-status');
     const error = dialog => dialog.querySelector('.form-error');
-    let listVersion = 0, detailVersion = 0, timer;
+    let listVersion = 0, detailVersion = 0, servingVersion = 0, timer, servingBusy = false;
+
+    function renderServing(value) {
+      remoteEnabled.checked = !!value.enabled;
+      remoteEnabled.disabled = servingBusy;
+      servingStatus.textContent = value.error || (value.enabled
+        ? value.relay_connected ? 'Serving is enabled and advertised to connected Swarms.' : 'Serving is enabled. Connect this backend to a relay to accept remote requests.'
+        : 'Remote procedure execution is disabled.');
+    }
+
+    async function loadServing() {
+      const generation = context(), version = ++servingVersion;
+      const current = () => library.open && generation === context() && version === servingVersion;
+      serving.hidden = !isLocal();
+      if (serving.hidden) return;
+      servingBusy = true; remoteEnabled.disabled = true; servingStatus.textContent = 'Loading remote serving setting…';
+      try {
+        const value = await api('/api/stored-procedures/remote-serving');
+        if (current()) { servingBusy = false; renderServing(value); }
+      } catch (e) {
+        if (current()) { servingBusy = false; remoteEnabled.disabled = true; servingStatus.textContent = ''; error(library).textContent = e.message; }
+      }
+    }
+
+    async function saveServing() {
+      if (servingBusy || serving.hidden) return;
+      const enabled = remoteEnabled.checked, version = ++servingVersion;
+      servingBusy = true; remoteEnabled.disabled = true; servingStatus.textContent = enabled ? 'Enabling remote serving…' : 'Disabling remote serving…';
+      try {
+        const value = await api('/api/stored-procedures/remote-serving', 'POST', {enabled});
+        if (library.open && version === servingVersion) { servingBusy = false; renderServing(value); }
+      } catch (e) {
+        if (library.open && version === servingVersion) {
+          servingBusy = false; remoteEnabled.checked = !enabled; remoteEnabled.disabled = false; error(library).textContent = e.message;
+        }
+      }
+    }
 
     async function openDetails(script) {
       const generation = context(), version = ++detailVersion;
@@ -51,8 +89,10 @@ globalThis.SwarmStoredProcedures = class {
       }
     }
     $('stored-procedures-button').addEventListener('click', () => {
-      clearTimeout(timer); search.value = ''; showDialog('#stored-procedures-dialog'); load();
+      clearTimeout(timer); search.value = ''; showDialog('#stored-procedures-dialog');
+      error(library).textContent = ''; load(); loadServing();
     });
+    remoteEnabled.addEventListener('change', saveServing);
     search.addEventListener('input', () => {
       listVersion++; clearTimeout(timer);
       timer = setTimeout(() => { if (library.open) load(); }, 180);

@@ -82,7 +82,7 @@ from .models import AgentPatch, CreateAgent, Status, TmuxActionRequest, WakeRequ
 from .orchestration import ChildMessage, ChildStop, Orchestrator, OwnershipError, SpawnRequest
 from .processes import Processes
 from .products import ProductRequest, Products
-from .relay_settings import RelayConnectRequest, RelaySettings
+from .relay_settings import RelayConnectRequest, RelaySettings, RemoteProcedureServingRequest
 from .remote_browser import BrowserError, RemoteBrowser
 from .restarts import RestartAction, RestartRequest, require_not_restarting
 from .session_edit import SessionDeleteRequest, SessionEditor
@@ -708,6 +708,23 @@ def create_app(
     def list_stored_procedures(request: Request, q: str = ""):
         require_browser_operator(request)
         return {"procedures": procedures.list(q)}
+
+    @app.get("/api/stored-procedures/remote-serving")
+    def remote_procedure_serving(request: Request):
+        require_browser_operator(request)
+        return JSONResponse(
+            relay_settings.remote_procedure_status(), headers={"Cache-Control": "no-store"}
+        )
+
+    @app.post("/api/stored-procedures/remote-serving")
+    async def set_remote_procedure_serving(
+        request: Request, setting: RemoteProcedureServingRequest
+    ):
+        require_browser_operator(request)
+        return JSONResponse(
+            await relay_settings.set_remote_procedures(setting.enabled),
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/api/stored-procedures/{script}")
     def read_stored_procedure(script: str, request: Request):
