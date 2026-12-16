@@ -6,6 +6,7 @@ const {
   wrapTextWithAnsi,
 } = require("@earendil-works/pi-tui");
 const { PassiveSquareComponent } = require("./passive-square.js");
+const { setPassiveSquareSink } = require("./passive-square-bus.js");
 
 class HiddenToolComponent {
   render() { return []; }
@@ -44,9 +45,9 @@ function resultText(result) {
 }
 
 function detailText(call) {
-  if (call.kind === "thinking") {
-    const thinking = String(call.thinking || "").trim();
-    const text = thinking || (call.status === "running" ? "Thinking…" : "No thinking text was available.");
+  if (call.kind === "thinking" || call.kind === "passive") {
+    const content = String((call.kind === "thinking" ? call.thinking : call.text) || "").trim();
+    const text = content || (call.status === "running" ? "Thinking…" : "No message text was available.");
     if (text.length <= MAX_DETAIL_CHARS) return text;
     return `${text.slice(0, MAX_DETAIL_CHARS)}\n… truncated`;
   }
@@ -57,7 +58,7 @@ function detailText(call) {
 }
 
 function statusBackground(call) {
-  if (call.kind === "thinking") return "customMessageBg";
+  if (call.kind === "thinking" || call.kind === "passive") return "customMessageBg";
   if (call.status === "running") return "toolPendingBg";
   return call.status === "error" ? "toolErrorBg" : "toolSuccessBg";
 }
@@ -109,7 +110,9 @@ class CompactToolCallsComponent {
     let row = 0;
     for (let index = 0; index < calls.length; index += 1) {
       const call = calls[index];
-      const fullLabel = String(call.kind === "thinking" ? "thinking" : call.toolName || "tool");
+      const fullLabel = String(
+        call.kind === "thinking" ? "thinking" : call.kind === "passive" ? call.label || "message" : call.toolName || "tool",
+      );
       let label = truncateToWidth(fullLabel, Math.max(1, width - 2), "");
       let plain = ` ${label} `;
       let boxWidth = visibleWidth(plain);
@@ -228,6 +231,21 @@ function extension(pi) {
     firstRowInvalidate = undefined;
     nextToolStartsBatch = false;
   }
+
+  setPassiveSquareSink(message => {
+    if (!state.enabled || nextToolStartsBatch || !state.firstToolCallId) return false;
+    const text = String(message && message.text || "").trim();
+    if (!text) return false;
+    state.calls.push({
+      kind: "passive",
+      label: firstWord(message && message.label || text, "message"),
+      text,
+      status: "success",
+    });
+    if (state.calls.length > MAX_CALLS) state.calls.splice(0, state.calls.length - MAX_CALLS);
+    redrawFirstRow();
+    return true;
+  });
 
   function ensureThinking() {
     let thinking = state.calls.find(item => item.kind === "thinking");

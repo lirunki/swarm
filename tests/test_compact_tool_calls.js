@@ -51,6 +51,8 @@ function harness() {
   return { handlers, commands, toolRenderers, markdownTransformers, entryRenderers, notifications, ctx };
 }
 
+const passiveSquareBus = require("../src/swarm/extensions/passive-square-bus.js");
+
 const theme = {
   bg(name, text) { return `<${name}>${text}</${name}>`; },
   fg(name, text) { return name === "dim" ? `<dim>${text}</dim>` : text; },
@@ -136,6 +138,34 @@ test("wraps whole squares and supports clicking later rows", () => {
   row.handleMouse({ type: "click", button: "left", x: 2, y: 1 });
   assert.equal(invalidations, 1);
   assert.match(row.render(13).slice(2).join("\n"), /write output/);
+});
+
+test("joins passive messages onto the active compact row", async () => {
+  const { handlers, toolRenderers } = harness();
+  start(handlers, "one", "read");
+  const renderers = toolRenderers[0]("read", () => ({}));
+  let invalidations = 0;
+  const row = renderers.renderCall({}, theme, { toolCallId: "one", invalidate() { invalidations += 1; } });
+
+  assert.equal(passiveSquareBus.publishPassiveSquare({
+    label: "observer running",
+    text: "Observational memory: observer running on chunk",
+  }), true);
+  await Promise.resolve();
+  assert.equal(invalidations, 1);
+  assert.equal(
+    row.render(80)[0],
+    "<toolPendingBg> read </toolPendingBg> <customMessageBg> observer </customMessageBg>",
+  );
+  row.handleMouse({ type: "click", button: "left", x: 9, y: 0 });
+  assert.match(row.render(80).slice(1).join("\n"), /Observational memory: observer running on chunk/);
+});
+
+test("does not append passive messages to an earlier user batch", () => {
+  const { handlers } = harness();
+  start(handlers, "one", "read");
+  handlers.get("message_start")({ message: { role: "user" } });
+  assert.equal(passiveSquareBus.publishPassiveSquare({ label: "new", text: "new batch message" }), false);
 });
 
 test("uses one row-local compact component without cross-row invalidation", () => {
@@ -269,6 +299,8 @@ test("details show thinking text or execution output rather than tool arguments"
   assert.equal(extension.detailText({ kind: "thinking", status: "running" }), "Thinking…");
   assert.equal(extension.statusBackground({ kind: "thinking", status: "running" }), "customMessageBg");
   assert.equal(extension.statusBackground({ kind: "thinking", status: "success" }), "customMessageBg");
+  assert.equal(extension.detailText({ kind: "passive", text: "passive detail", status: "success" }), "passive detail");
+  assert.equal(extension.statusBackground({ kind: "passive", status: "success" }), "customMessageBg");
   assert.equal(
     extension.detailText({
       args: { command: "secret specification" },

@@ -1,5 +1,7 @@
 "use strict";
 
+const { publishPassiveSquare } = require("./passive-square-bus.js");
+
 const ENTRY_TYPE = "swarm.observational-memory.notification";
 const PREFIX = "Observational memory:";
 
@@ -11,7 +13,9 @@ function extension(pi) {
     const wrapped = (message, type) => {
       const text = String(message || "").trim();
       if (type !== "warning" && type !== "error" && text.startsWith(PREFIX)) {
-        pi.appendEntry(ENTRY_TYPE, { text });
+        if (!publishPassiveSquare({ label: text.slice(PREFIX.length).trim(), text })) {
+          pi.appendEntry(ENTRY_TYPE, { text });
+        }
         return;
       }
       return original(message, type);
