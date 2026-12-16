@@ -41,6 +41,8 @@ def test_wheel_includes_mailbox_extension_and_messages_ui(tmp_path):
             "swarm/history_archive.py",
             "swarm/static/history-archive.js",
             "swarm/extensions/thinking-context-pruner.js",
+            "swarm/extensions/passive-square.js",
+            "swarm/extensions/observational-memory-squares.js",
             "swarm/extensions/compact-tool-calls.js",
             "swarm/extensions/decision.js",
             "swarm/extensions/decision-core.js",

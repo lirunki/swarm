@@ -14,6 +14,7 @@ SKILL = Path(__file__).parent / "skills" / "swarm.md"
 MAILBOX_EXTENSION = Path(__file__).parent / "extensions" / "mailbox.js"
 DECISION_EXTENSION = Path(__file__).parent / "extensions" / "decision.js"
 THINKING_PRUNER_EXTENSION = Path(__file__).parent / "extensions" / "thinking-context-pruner.js"
+OBSERVATIONAL_MEMORY_SQUARES_EXTENSION = Path(__file__).parent / "extensions" / "observational-memory-squares.js"
 COMPACT_TOOL_CALLS_EXTENSION = Path(__file__).parent / "extensions" / "compact-tool-calls.js"
 STORED_PROCEDURES_EXTENSION = Path(__file__).parent / "extensions" / "stored-procedures.js"
 
@@ -49,6 +50,8 @@ class PiAdapter:
             agent_path(MAILBOX_EXTENSION),
             "--extension",
             agent_path(THINKING_PRUNER_EXTENSION),
+            "--extension",
+            agent_path(OBSERVATIONAL_MEMORY_SQUARES_EXTENSION),
             "--extension",
             agent_path(COMPACT_TOOL_CALLS_EXTENSION),
             "--extension",

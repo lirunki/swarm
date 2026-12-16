@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { Box, Text } = require("@earendil-works/pi-tui");
+const { PassiveSquareComponent } = require("./passive-square.js");
 
 const EXTENSION_ID = "swarm.thinking-context-pruner";
 const THINKING_ENTRY = `${EXTENSION_ID}.thinking`;
@@ -183,14 +183,11 @@ function extension(pi) {
     return changed ? { messages } : undefined;
   });
 
-  pi.registerEntryRenderer(THINKING_ENTRY, (entry, { expanded }, theme) => {
+  pi.registerEntryRenderer(THINKING_ENTRY, (entry, _options, theme) => {
     const data = thinkingEntryData(entry);
     if (!data) return undefined;
     const first = data.text.trim().match(/[\p{L}\p{N}_-]+/u)?.[0] || "thinking";
-    const box = new Box(0, 0, value => theme.bg("customMessageBg", value));
-    box.addChild(new Text(theme.fg("dim", ` ${first} `), 0, 0));
-    if (expanded) box.addChild(new Text(theme.fg("muted", data.text), 1, 0));
-    return box;
+    return new PassiveSquareComponent(first, data.text, theme);
   });
 
   pi.registerCommand("thinking-copy", {

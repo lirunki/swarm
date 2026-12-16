@@ -1,12 +1,11 @@
 "use strict";
 
 const {
-  Box,
-  Text,
   truncateToWidth,
   visibleWidth,
   wrapTextWithAnsi,
 } = require("@earendil-works/pi-tui");
+const { PassiveSquareComponent } = require("./passive-square.js");
 
 class HiddenToolComponent {
   render() { return []; }
@@ -83,15 +82,10 @@ function firstWord(text, fallback = "message") {
   return match ? match[0] : fallback;
 }
 
-function catchAllEntryRenderer(entry, options, theme) {
+function catchAllEntryRenderer(entry, _options, theme) {
   const text = entryText(entry && entry.data);
   const label = firstWord(text, firstWord(entry && entry.customType, "message"));
-  const box = new Box(0, 0, value => theme.bg("customMessageBg", value));
-  box.addChild(new Text(theme.fg("dim", ` ${label} `), 0, 0));
-  if (options && options.expanded) {
-    box.addChild(new Text(theme.fg("muted", text || "No message text was available."), 1, 0));
-  }
-  return box;
+  return new PassiveSquareComponent(label, text, theme);
 }
 
 class CompactToolCallsComponent {
@@ -185,6 +179,7 @@ function extension(pi) {
   for (const type of [
     "om.observations.recorded",
     "om.reflections.recorded",
+    "swarm.observational-memory.notification",
     "swarm.thinking-context-pruner.thinking",
   ]) registerCatchAllEntryType(type);
   pi.on("session_start", (_event, ctx) => {

@@ -12,17 +12,7 @@ Module._load = function load(request, parent, isMain) {
       addChild(child) { this.children.push(child); }
       render(width) { return this.children.flatMap(child => child.render(width)); }
     }
-    class Box extends Container {
-      constructor(_x, _y, color) { super(); this.color = color; }
-      render(width) { return super.render(width).map(line => this.color(line)); }
-    }
-    class Text {
-      constructor(text) { this.text = text; }
-      render() { return String(this.text).split("\n"); }
-    }
     return {
-      Box,
-      Text,
       visibleWidth: text => String(text).replace(/\x1b\[[0-9;]*m/g, "").length,
       truncateToWidth: (text, width) => String(text).slice(0, Math.max(0, width)),
       wrapTextWithAnsi(text, width) {
@@ -246,7 +236,9 @@ test("renders passive custom entries as faded first-word catch-all squares", () 
   const expanded = renderer({
     customType: "om.observations.recorded",
     data: { observations: [{ content: "Recorded a durable observation." }] },
-  }, { expanded: true }, theme);
+  }, { expanded: false }, theme);
+  expanded.render(80);
+  assert.deepEqual(expanded.handleMouse({ type: "click", button: "left", x: 2, y: 0 }), { handled: true, render: true });
   assert.match(expanded.render(80).join("\n"), /Recorded a durable observation\./);
 });
 
@@ -265,6 +257,7 @@ test("discovers catch-all entry types when restoring a session", () => {
   assert.ok(entryRenderers.has("swarm.thinking-context-pruner.thinking"));
   assert.ok(entryRenderers.has("om.observations.recorded"));
   assert.ok(entryRenderers.has("om.reflections.recorded"));
+  assert.ok(entryRenderers.has("swarm.observational-memory.notification"));
   assert.equal(entryRenderers.has("ignored"), false);
 });
 
